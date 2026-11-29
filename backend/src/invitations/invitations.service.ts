@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { paginateByCursor } from '../common/cursor-pagination.js';
 import type { CursorPaginationQueryDto } from '../common/dto/cursor-pagination-query.dto.js';
 import { InvitationStatus, type EventInvitation } from '../generated/prisma/client.js';
+import type { InvitationResponseStatus } from './dto/respond-to-invitation.dto.js';
 import { getPendingInvitationExpiry } from './invitation-expiry.js';
 import { InvitationMailService } from './invitation-mail.service.js';
 import { InvitationsRepository } from './invitations.repository.js';
@@ -63,6 +64,24 @@ export class InvitationsService {
       organizer: owner,
       event: { title, startTime, endTime, timeZone: 'UTC' },
     };
+  }
+
+  respond(recipientId: string, invitationId: string, status: InvitationResponseStatus) {
+    return this.invitationsRepository.withLockedInvitationForRecipient(recipientId, invitationId, async (tx, invitation) => {
+      if (!invitation) throw new NotFoundException('Invitation not found');
+      if (invitation.status === status) return { id: invitation.id, status, respondedAt: invitation.respondedAt };
+
+      const now = new Date();
+      const current = withCurrentStatus(invitation, now.getTime());
+      if (current.status === InvitationStatus.EXPIRED) throw new ConflictException('Invitation has expired');
+      if (current.status !== InvitationStatus.PENDING) throw new ConflictException('Invitation already has a response');
+
+      const response = await this.invitationsRepository.recordResponse(tx, invitation.id, status, now);
+      if (status === InvitationStatus.ACCEPTED) {
+        await this.invitationsRepository.addMember(tx, invitation.eventId, recipientId, now);
+      }
+      return response;
+    });
   }
 
   async listForRecipient(recipientId: string, query: CursorPaginationQueryDto) {

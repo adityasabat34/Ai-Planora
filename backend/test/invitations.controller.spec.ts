@@ -29,9 +29,12 @@ describe('Event invitations', () => {
   const findOne = vi.fn();
   const findMany = vi.fn();
   const updateMany = vi.fn();
+  const updateResponse = vi.fn();
+  const createMember = vi.fn();
   const tx = {
     $queryRaw: query, $executeRaw: vi.fn(),
-    eventInvitation: { findUnique: findExisting, findUniqueOrThrow, findFirst: findOne, findMany, create: insert, updateMany },
+    eventInvitation: { findUnique: findExisting, findUniqueOrThrow, findFirst: findOne, findMany, create: insert, updateMany, update: updateResponse },
+    eventMember: { create: createMember },
   };
   const transaction = vi.fn<(
     work: (client: typeof tx) => Promise<unknown>, options?: { isolationLevel: Prisma.TransactionIsolationLevel },
@@ -294,6 +297,78 @@ describe('Event invitations', () => {
       await open('invalid').expect(400);
       findUser.mockResolvedValue({ id: inviteeId, username: null });
       await open().expect(403);
+      expect(transaction).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('PUT /invitations/:invitationId/response', () => {
+    const path = `/invitations/${invitation.id}/response`;
+
+    function respond(body: object, invitationId = invitation.id) {
+      return request(app.getHttpServer()).put(`/invitations/${invitationId}/response`).set('Cookie', recipientCookie).send(body);
+    }
+
+    beforeEach(() => {
+      findUser.mockResolvedValue({ id: inviteeId, fullName: 'Riya', email: invitation.inviteeEmail, username: 'riya' });
+      query.mockResolvedValue([{ id: eventId }]);
+      findExisting.mockResolvedValue(invitation);
+    });
+
+    it.each([InvitationStatus.ACCEPTED, InvitationStatus.DECLINED])('records %s on the recipient invitation', async status => {
+      updateResponse.mockResolvedValue({ id: invitation.id, status, respondedAt: now });
+      const response = await respond({ status }).expect(200).expect('Cache-Control', 'no-store');
+
+      expect(response.body).toEqual({ id: invitation.id, status, respondedAt: now.toISOString() });
+      expect(query.mock.calls[0]!.slice(1)).toEqual([invitation.id, inviteeId]);
+      expect(updateResponse).toHaveBeenCalledExactlyOnceWith({
+        where: { id: invitation.id }, data: { status, respondedAt: now },
+        select: { id: true, status: true, respondedAt: true },
+      });
+      if (status === InvitationStatus.ACCEPTED) {
+        expect(createMember).toHaveBeenCalledExactlyOnceWith({
+          data: { eventId, userId: inviteeId, joinedAt: now }, select: { eventId: true },
+        });
+      } else {
+        expect(createMember).not.toHaveBeenCalled();
+      }
+    });
+
+    it('returns a completed response again after the deadline and rejects the opposite response', async () => {
+      const respondedAt = new Date(now.getTime() - 60_000);
+      findExisting.mockResolvedValue({ ...invitation, status: InvitationStatus.ACCEPTED, expiresAt: now, respondedAt });
+      const replay = await respond({ status: 'ACCEPTED' }).expect(200);
+      expect(replay.body).toEqual({ id: invitation.id, status: 'ACCEPTED', respondedAt: respondedAt.toISOString() });
+      await respond({ status: 'DECLINED' }).expect(409);
+      expect(updateResponse).not.toHaveBeenCalled();
+      expect(createMember).not.toHaveBeenCalled();
+    });
+
+    it('rejects a pending invitation at the exact deadline', async () => {
+      findExisting.mockResolvedValue({ ...invitation, expiresAt: now });
+      const expired = await respond({ status: 'ACCEPTED' }).expect(409);
+      expect(expired.body.message).toBe('Invitation has expired');
+      expect(updateResponse).not.toHaveBeenCalled();
+      expect(createMember).not.toHaveBeenCalled();
+    });
+
+    it('hides invitations outside the recipient’s active inbox', async () => {
+      query.mockResolvedValue([]);
+      await respond({ status: 'ACCEPTED' }).expect(404);
+      expect(findExisting).not.toHaveBeenCalled();
+      expect(updateResponse).not.toHaveBeenCalled();
+    });
+
+    it.each([{}, { status: 'PENDING' }, { status: 'EXPIRED' }, { status: null }, { status: ['ACCEPTED'] },
+      { status: 'ACCEPTED', userId: inviteeId }])('rejects an invalid response body (%j)', async body => {
+      await respond(body).expect(400);
+      expect(transaction).not.toHaveBeenCalled();
+    });
+
+    it('requires authentication, completed username setup, and a valid UUID', async () => {
+      await request(app.getHttpServer()).put(path).send({ status: 'ACCEPTED' }).expect(401);
+      await respond({ status: 'ACCEPTED' }, 'invalid').expect(400);
+      findUser.mockResolvedValue({ id: inviteeId, username: null });
+      await respond({ status: 'ACCEPTED' }).expect(403);
       expect(transaction).not.toHaveBeenCalled();
     });
   });

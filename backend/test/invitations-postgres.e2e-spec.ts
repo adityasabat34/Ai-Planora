@@ -55,6 +55,10 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     return request(app.getHttpServer()).post(`/events/${eventId}/invitations`).set('Cookie', cookie).send({ email });
   }
 
+  function respond(invitationId: string, status: 'ACCEPTED' | 'DECLINED', cookie = guestCookie) {
+    return request(app.getHttpServer()).put(`/invitations/${invitationId}/response`).set('Cookie', cookie).send({ status });
+  }
+
   function moveStart(eventId: string, startTime: Date) {
     return request(app.getHttpServer()).patch(`/events/${eventId}`).set('Cookie', ownerCookie)
       .send({ startTime: startTime.toISOString() }).expect(200);
@@ -153,6 +157,42 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     expect(inbox.body.items).toContainEqual({
       id: stored.id, status: 'PENDING', createdAt: stored.createdAt.toISOString(), expiresAt: start.toISOString(),
     });
+  });
+
+  it('records one acceptance and one membership for simultaneous accepts', async () => {
+    const event = await createEvent(hoursFromNow(2));
+    const { body: invitation } = await invite(event.id, guestEmail).expect(201);
+    await respond(invitation.id, 'ACCEPTED', inboxCookie).expect(404);
+
+    const [first, second] = await Promise.all([
+      respond(invitation.id, 'ACCEPTED').expect(200), respond(invitation.id, 'ACCEPTED').expect(200),
+    ]);
+    expect(second.body).toEqual(first.body);
+    expect(first.body).toEqual({ id: invitation.id, status: 'ACCEPTED', respondedAt: expect.any(String) });
+    expect(await db.eventMember.findMany({ where: { eventId: event.id }, select: { userId: true } })).toEqual([{ userId: guestId }]);
+    const read = await request(app.getHttpServer()).get(`/events/${event.id}/invitations/${invitation.id}`)
+      .set('Cookie', ownerCookie).expect(200);
+    expect(read.body).toMatchObject(first.body);
+    await respond(invitation.id, 'DECLINED').expect(409);
+  });
+
+  it('declines without joining and rejects responses to expired or deleted events', async () => {
+    const event = await createEvent();
+    const { body: invitation } = await invite(event.id, guestEmail).expect(201);
+    const declined = await respond(invitation.id, 'DECLINED').expect(200);
+    expect(declined.body).toMatchObject({ status: 'DECLINED' });
+    const replay = await respond(invitation.id, 'DECLINED').expect(200);
+    expect(replay.body).toEqual(declined.body);
+    await respond(invitation.id, 'ACCEPTED').expect(409);
+    expect(await db.eventMember.count({ where: { eventId: event.id } })).toBe(0);
+
+    const pastEvent = await createEvent();
+    const { body: pending } = await invite(pastEvent.id, guestEmail).expect(201);
+    await moveStart(pastEvent.id, hoursFromNow(-1));
+    await respond(pending.id, 'ACCEPTED').expect(409);
+    expect(await db.eventMember.count({ where: { eventId: pastEvent.id } })).toBe(0);
+    await request(app.getHttpServer()).delete(`/events/${pastEvent.id}`).set('Cookie', ownerCookie).expect(204);
+    await respond(pending.id, 'DECLINED').expect(404);
   });
 
   it('serializes an invitation with a concurrent reschedule and never reopens an expired invite', async () => {

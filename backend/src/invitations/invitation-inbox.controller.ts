@@ -1,8 +1,9 @@
-import { Controller, Get, Header, Param, ParseUUIDPipe, Query, UseGuards, ValidationPipe } from '@nestjs/common';
+import { Body, Controller, Get, Header, Param, ParseUUIDPipe, Put, Query, UseGuards, ValidationPipe } from '@nestjs/common';
 import { AccessTokenGuard } from '../auth/access-token.guard.js';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { CursorPaginationQueryDto } from '../common/dto/cursor-pagination-query.dto.js';
 import { UsernameRequiredGuard } from '../users/username-required.guard.js';
+import { RespondToInvitationDto } from './dto/respond-to-invitation.dto.js';
 import { InvitationsService } from './invitations.service.js';
 
 @Controller('invitations')
@@ -27,5 +28,15 @@ export class InvitationInboxController {
     @Param('invitationId', ParseUUIDPipe) invitationId: string,
   ) {
     return this.invitationsService.findPreviewForRecipient(recipientId, invitationId);
+  }
+
+  @Put(':invitationId/response')
+  @Header('Cache-Control', 'no-store')
+  respond(
+    @CurrentUser('id') recipientId: string,
+    @Param('invitationId', ParseUUIDPipe) invitationId: string,
+    @Body(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })) body: RespondToInvitationDto,
+  ) {
+    return this.invitationsService.respond(recipientId, invitationId, body.status);
   }
 }
