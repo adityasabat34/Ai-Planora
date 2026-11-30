@@ -53,11 +53,11 @@ export class EventsController {
   @Get()
   @Header('Cache-Control', 'no-store')
   list(
-    @CurrentUser('id') ownerId: string,
+    @CurrentUser('id') viewerId: string,
     @Query(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }))
     query: ListEventsQueryDto,
   ) {
-    return this.eventsService.list(ownerId, query);
+    return this.eventsService.list(viewerId, query);
   }
 
   @Get(':id')

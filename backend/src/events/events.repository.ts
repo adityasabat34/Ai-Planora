@@ -97,10 +97,15 @@ export class EventsRepository {
     }
   }
 
-  findOverlapping(ownerId: string, from: Date, to: Date, take?: number, cursor?: string) {
-    return this.prisma.event.findMany({
+  async findOverlapping(viewerId: string, from: Date, to: Date, take?: number, cursor?: string) {
+    const events = await this.prisma.event.findMany({
       // Half-open intervals: merely touching either boundary is not an overlap.
-      where: { ownerId, deletedAt: null, startTime: { lt: to }, endTime: { gt: from } },
+      where: {
+        OR: [{ ownerId: viewerId }, { members: { some: { userId: viewerId } } }],
+        deletedAt: null,
+        startTime: { lt: to },
+        endTime: { gt: from },
+      },
       orderBy: [{ startTime: 'asc' }, { id: 'asc' }],
       ...(take !== undefined && { take }),
       ...(cursor !== undefined && { cursor: { id: cursor } }),
@@ -114,8 +119,13 @@ export class EventsRepository {
         privateNote: true,
         createdAt: true,
         updatedAt: true,
+        members: { where: { userId: viewerId }, select: { privateNote: true } },
       },
     });
+    return events.map(({ members, privateNote, ...event }) => ({
+      ...event,
+      privateNote: event.ownerId === viewerId ? privateNote : (members[0]?.privateNote ?? null),
+    }));
   }
 
   findByIdAndOwner(id: string, ownerId: string) {

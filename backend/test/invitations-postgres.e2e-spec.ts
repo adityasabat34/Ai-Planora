@@ -19,6 +19,8 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
   const guestEmail = `${guestId}@example.test`;
   const inboxUserId = randomUUID();
   const inboxEmail = `${inboxUserId}@example.test`;
+  const otherMemberId = randomUUID();
+  const testUserIds = [ownerId, guestId, inboxUserId, otherMemberId];
   const signupEmail = `${randomUUID()}@example.test`;
   const googleSignupEmail = `${randomUUID()}@example.test`;
   const frontendInvitationUrl = 'https://calendar.example.test/account/register?source=invitation';
@@ -75,7 +77,7 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
       .compile();
     app = module.createNestApplication({ logger: false });
     await app.init();
-    await db.user.createMany({ data: [ownerId, guestId, inboxUserId].map(id => ({
+    await db.user.createMany({ data: testUserIds.map(id => ({
       id, fullName: 'Invitation test user', email: `${id}@example.test`, username: id.replaceAll('-', '').slice(0, 30), signInMethod: 'PASSWORD',
     })) });
     const jwt = module.get(JwtService);
@@ -87,7 +89,7 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
   afterAll(async () => {
     try {
       await db?.user.deleteMany({ where: { email: { in: [signupEmail, googleSignupEmail] } } });
-      await db?.user.deleteMany({ where: { id: { in: [ownerId, guestId, inboxUserId] } } });
+      await db?.user.deleteMany({ where: { id: { in: testUserIds } } });
     } finally {
       await app?.close();
       await db?.$disconnect();
@@ -353,5 +355,53 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     await invite(event.id, guestEmail).expect(200);
     expect(mailbox.filter({ to: guestEmail })).toHaveLength(1);
     expect(mailbox.assertSent({ to: guestEmail }).link().href).toBe(frontendInvitationUrl);
+  });
+
+  it('lists owned and accepted events together, with viewer-specific notes and cursors', async () => {
+    const [owned, joined, joinedWithoutNote, pending, declined, deleted, outside] = Array.from({ length: 7 }, () => randomUUID());
+    const schedule = { startTime: '2036-02-02T09:00:00Z', endTime: '2036-02-02T10:00:00Z' };
+    await db.event.createMany({ data: [
+      { id: owned, ownerId: guestId, title: 'Guest event', privateNote: 'Guest owner note', ...schedule },
+      ...[joined, joinedWithoutNote, pending, declined, deleted].map(id => ({
+        id, ownerId, title: 'Organizer event', privateNote: 'Organizer note', ...schedule,
+      })),
+      { id: outside, ownerId, title: 'Other month', startTime: '2036-04-02T09:00:00Z', endTime: '2036-04-02T10:00:00Z' },
+    ] });
+
+    async function reply(eventId: string, status: 'ACCEPTED' | 'DECLINED') {
+      const { body: invitation } = await invite(eventId, guestEmail).expect(201);
+      await respond(invitation.id, status).expect(200);
+    }
+
+    await Promise.all([
+      ...[joined, joinedWithoutNote, deleted, outside].map(id => reply(id, 'ACCEPTED')),
+      reply(declined, 'DECLINED'), invite(pending, guestEmail).expect(201),
+    ]);
+    await db.eventMember.update({
+      where: { eventId_userId: { eventId: joined, userId: guestId } }, data: { privateNote: 'Guest member note' },
+    });
+    await db.eventMember.create({ data: { eventId: joinedWithoutNote, userId: otherMemberId, privateNote: 'Another member note' } });
+    await request(app.getHttpServer()).delete(`/events/${deleted}`).set('Cookie', ownerCookie).expect(204);
+
+    const range = { from: '2036-02-01T00:00:00Z', to: '2036-03-01T00:00:00Z' };
+    const calendar = (query: { limit?: number; cursor?: string } = {}, cookie = guestCookie) =>
+      request(app.getHttpServer()).get('/events').set('Cookie', cookie).query({ ...range, ...query });
+    const all = await calendar().expect(200);
+    const expected = [
+      { id: owned, ownerId: guestId, privateNote: 'Guest owner note' },
+      { id: joined, ownerId, privateNote: 'Guest member note' },
+      { id: joinedWithoutNote, ownerId, privateNote: null },
+    ].sort((a, b) => a.id.localeCompare(b.id));
+    expect(all.body).toEqual(expected.map(event => expect.objectContaining(event)));
+    for (const event of all.body) expect(event).not.toHaveProperty('members');
+
+    const first = await calendar({ limit: 1 }).expect(200);
+    expect(first.body).toEqual({ items: [all.body[0]], nextCursor: expected[0]!.id });
+    const second = await calendar({ limit: 2, cursor: first.body.nextCursor }).expect(200);
+    expect(second.body).toEqual({ items: all.body.slice(1), nextCursor: null });
+    for (const cursor of [pending, declined, deleted, outside]) await calendar({ cursor }).expect(400);
+
+    const organizer = await calendar({}, ownerCookie).expect(200);
+    expect(organizer.body).toContainEqual(expect.objectContaining({ id: joined, privateNote: 'Organizer note' }));
   });
 });

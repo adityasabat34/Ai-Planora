@@ -72,17 +72,17 @@ export class EventsService {
     return updated;
   }
 
-  list(ownerId: string, query: ListEventsQueryDto) {
+  list(viewerId: string, query: ListEventsQueryDto) {
     const from = new Date(query.from);
     const to = new Date(query.to);
     if (!(from.getTime() < to.getTime())) {
       throw new BadRequestException('to must be after from');
     }
     if (query.limit === undefined && query.cursor === undefined) {
-      return this.eventsRepository.findOverlapping(ownerId, from, to);
+      return this.eventsRepository.findOverlapping(viewerId, from, to);
     }
     return paginateByCursor(query, (take, cursor) =>
-      this.eventsRepository.findOverlapping(ownerId, from, to, take, cursor),
+      this.eventsRepository.findOverlapping(viewerId, from, to, take, cursor),
     );
   }
 

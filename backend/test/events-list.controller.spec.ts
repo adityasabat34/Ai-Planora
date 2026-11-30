@@ -40,25 +40,27 @@ describe('GET /events', () => {
 
   afterAll(async () => { await app?.close(); });
 
-  it('queries all overlapping owned events with stable ordering and strict boundaries', async () => {
+  it('queries overlapping owned and joined events with stable ordering and strict boundaries', async () => {
     const events = [{
       id: '9877aa6d-9c1e-4320-9db6-83cb979833a0', ownerId: user.id,
       title: 'Spans the entire month', startTime: '2026-11-30T10:00:00Z',
       endTime: '2027-01-02T10:00:00Z', privateNote: 'Owner only',
     }];
-    findMany.mockResolvedValue(events);
+    findMany.mockResolvedValue(events.map(event => ({ ...event, members: [] })));
     const response = await request(app.getHttpServer()).get('/events')
       .set('Cookie', cookie).query(range).expect(200);
     expect(response.body).toEqual(events);
     expect(response.headers['cache-control']).toBe('no-store');
     expect(findMany).toHaveBeenCalledExactlyOnceWith({
       where: {
-        ownerId: user.id, deletedAt: null, startTime: { lt: new Date(range.to) }, endTime: { gt: new Date(range.from) },
+        OR: [{ ownerId: user.id }, { members: { some: { userId: user.id } } }],
+        deletedAt: null, startTime: { lt: new Date(range.to) }, endTime: { gt: new Date(range.from) },
       },
       orderBy: [{ startTime: 'asc' }, { id: 'asc' }],
       select: {
         id: true, ownerId: true, title: true, startTime: true, endTime: true,
         location: true, privateNote: true, createdAt: true, updatedAt: true,
+        members: { where: { userId: user.id }, select: { privateNote: true } },
       },
     });
   });
@@ -73,7 +75,7 @@ describe('GET /events', () => {
     await request(app.getHttpServer()).get('/events').set('Cookie', cookie)
       .query({ from: '2026-12-01T05:30:00+05:30', to: range.to }).expect(200);
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { ownerId: user.id, deletedAt: null, startTime: { lt: new Date(range.to) }, endTime: { gt: new Date(range.from) } },
+      where: expect.objectContaining({ startTime: { lt: new Date(range.to) }, endTime: { gt: new Date(range.from) } }),
     }));
   });
 
@@ -83,7 +85,7 @@ describe('GET /events', () => {
     const otherCookie = `access_token=${await jwt.signAsync({ sub: otherUser.id })}`;
     await request(app.getHttpServer()).get('/events').set('Cookie', otherCookie).query(range).expect(200);
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { ownerId: otherUser.id, deletedAt: null, startTime: { lt: new Date(range.to) }, endTime: { gt: new Date(range.from) } },
+      where: expect.objectContaining({ OR: [{ ownerId: otherUser.id }, { members: { some: { userId: otherUser.id } } }] }),
     }));
   });
 
