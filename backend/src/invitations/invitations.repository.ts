@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { lockInvitationEmail } from '../database/lock-invitation-email.js';
 import { PrismaService } from '../database/prisma.service.js';
+import type { EventSchedule } from '../events/events.types.js';
 import { Prisma, type EventInvitation } from '../generated/prisma/client.js';
 import type { InvitationResponseStatus } from './dto/respond-to-invitation.dto.js';
 
@@ -17,7 +18,7 @@ const responseSelect = {
 
 type InvitationEvent = { startTime: Date; ownerEmail: string };
 type NewInvitation = Pick<EventInvitation, 'eventId' | 'inviteeEmail' | 'inviteeUserId' | 'createdAt' | 'expiresAt'>;
-type RespondableInvitation = Pick<EventInvitation, 'id' | 'eventId' | 'status' | 'respondedAt' | 'expiresAt'>;
+type RespondableInvitation = Pick<EventInvitation, 'id' | 'eventId' | 'status' | 'respondedAt' | 'expiresAt'> & { event: EventSchedule };
 
 // The PostgreSQL adapter binds JavaScript dates as UTC wall times without an offset.
 const invitationTimeZone = Prisma.sql`SET LOCAL TIME ZONE 'UTC'`;
@@ -103,7 +104,7 @@ export class InvitationsRepository {
           status: true,
           event: {
             select: {
-              title: true, startTime: true, endTime: true,
+              title: true, startTime: true, endTime: true, scheduleVersion: true,
               owner: { select: { fullName: true, username: true, email: true } },
             },
           },
@@ -126,9 +127,10 @@ export class InvitationsRepository {
     work: (tx: Prisma.TransactionClient, invitation: RespondableInvitation | null) => Promise<T>,
   ) {
     return this.prisma.$transaction(async tx => {
-      // Match the event-first lock order of sends and reschedules. Keep the recipient alive while changing membership.
-      const [event] = await tx.$queryRaw<{ id: string }[]>`
-        SELECT e."id" FROM "Event" e
+      // Read the schedule in the calendar's time zone while taking the same event lock as reschedules.
+      // Keep the recipient alive while changing membership.
+      const [event] = await tx.$queryRaw<(EventSchedule & { id: string })[]>`
+        SELECT e."id", e."startTime", e."endTime", e."scheduleVersion" FROM "Event" e
         JOIN "EventInvitation" i ON i."eventId" = e."id"
         JOIN "User" u ON u."id" = i."inviteeUserId"
         WHERE i."id" = ${invitationId}::uuid AND u."id" = ${recipientId}::uuid AND e."deletedAt" IS NULL
@@ -141,7 +143,7 @@ export class InvitationsRepository {
         where: { id: invitationId, eventId: event.id, inviteeUserId: recipientId },
         select: { ...responseSelect, eventId: true, expiresAt: true },
       });
-      return work(tx, invitation);
+      return work(tx, invitation && { ...invitation, event });
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 

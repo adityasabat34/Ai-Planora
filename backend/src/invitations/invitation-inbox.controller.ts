@@ -37,6 +37,6 @@ export class InvitationInboxController {
     @Param('invitationId', ParseUUIDPipe) invitationId: string,
     @Body(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })) body: RespondToInvitationDto,
   ) {
-    return this.invitationsService.respond(recipientId, invitationId, body.status);
+    return this.invitationsService.respond(recipientId, invitationId, body);
   }
 }

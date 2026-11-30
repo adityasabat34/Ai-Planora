@@ -1,8 +1,9 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import { paginateByCursor } from '../common/cursor-pagination.js';
 import type { CursorPaginationQueryDto } from '../common/dto/cursor-pagination-query.dto.js';
+import type { EventSchedule } from '../events/events.types.js';
 import { InvitationStatus, type EventInvitation } from '../generated/prisma/client.js';
-import type { InvitationResponseStatus } from './dto/respond-to-invitation.dto.js';
+import type { RespondToInvitationDto } from './dto/respond-to-invitation.dto.js';
 import { getPendingInvitationExpiry } from './invitation-expiry.js';
 import { InvitationMailService } from './invitation-mail.service.js';
 import { InvitationsRepository } from './invitations.repository.js';
@@ -12,6 +13,10 @@ function withCurrentStatus<T extends Pick<EventInvitation, 'status' | 'expiresAt
     return { ...invitation, status: InvitationStatus.EXPIRED };
   }
   return invitation;
+}
+
+function invitationSchedule({ startTime, endTime, scheduleVersion }: EventSchedule) {
+  return { startTime, endTime, scheduleVersion, timeZone: 'UTC' };
 }
 
 @Injectable()
@@ -58,17 +63,25 @@ export class InvitationsService {
     if (!invitation) throw new NotFoundException('Invitation not found');
 
     const { id, status, event } = withCurrentStatus(invitation);
-    const { title, startTime, endTime, owner } = event;
     return {
       id, status,
-      organizer: owner,
-      event: { title, startTime, endTime, timeZone: 'UTC' },
+      organizer: event.owner,
+      event: { title: event.title, ...invitationSchedule(event) },
     };
   }
 
-  respond(recipientId: string, invitationId: string, status: InvitationResponseStatus) {
+  respond(recipientId: string, invitationId: string, { status, scheduleVersion }: RespondToInvitationDto) {
     return this.invitationsRepository.withLockedInvitationForRecipient(recipientId, invitationId, async (tx, invitation) => {
       if (!invitation) throw new NotFoundException('Invitation not found');
+      if (invitation.event.scheduleVersion !== scheduleVersion) {
+        throw new ConflictException({
+          statusCode: HttpStatus.CONFLICT,
+          error: 'Conflict',
+          code: 'EVENT_SCHEDULE_CHANGED',
+          message: 'Event schedule changed. Review the new schedule before replying',
+          event: invitationSchedule(invitation.event),
+        });
+      }
       if (invitation.status === status) return { id: invitation.id, status, respondedAt: invitation.respondedAt };
 
       const now = new Date();

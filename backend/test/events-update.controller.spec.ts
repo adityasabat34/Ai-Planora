@@ -18,6 +18,7 @@ describe('PATCH /events/:id', () => {
   const event = {
     id: '9877aa6d-9c1e-4320-9db6-83cb979833a0', ownerId: user.id, title: 'Original',
     startTime: new Date('2026-12-01T09:00:00Z'), endTime: new Date('2026-12-01T10:00:00Z'),
+    scheduleVersion: 1,
     location: 'Home' as string | null, privateNote: 'Private' as string | null,
     createdAt: new Date('2026-11-23T00:00:00Z'), updatedAt: new Date('2026-11-23T00:00:00Z'),
   };
@@ -89,18 +90,38 @@ describe('PATCH /events/:id', () => {
     await request(app.getHttpServer()).patch(`/events/${event.id}`).set('Cookie', cookie)
       .send({ startTime: '2026-12-01T15:00:00+05:30' }).expect(200);
     expect(update).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: event.id, ownerId: user.id, deletedAt: null, startTime: event.startTime, endTime: event.endTime },
-      data: { startTime: new Date('2026-12-01T09:30:00Z') },
+      where: {
+        id: event.id, ownerId: user.id, deletedAt: null,
+        startTime: event.startTime, endTime: event.endTime, scheduleVersion: event.scheduleVersion,
+      },
+      data: { startTime: new Date('2026-12-01T09:30:00Z'), scheduleVersion: { increment: 1 } },
     }));
     expect(updateDeadlines).toHaveBeenCalledOnce();
   });
 
-  it('allows moving both timestamps and spanning multiple days', async () => {
+  it('increments the version once when moving both timestamps', async () => {
     await request(app.getHttpServer()).patch(`/events/${event.id}`).set('Cookie', cookie)
       .send({ startTime: '2027-01-01T09:00:00Z', endTime: '2027-01-03T10:00:00Z' }).expect(200);
     expect(update.mock.calls[0]![0].data).toEqual({
       startTime: new Date('2027-01-01T09:00:00Z'), endTime: new Date('2027-01-03T10:00:00Z'),
+      scheduleVersion: { increment: 1 },
     });
+  });
+
+  it('increments the version on an end-only change and preserves invitation deadlines', async () => {
+    await request(app.getHttpServer()).patch(`/events/${event.id}`).set('Cookie', cookie)
+      .send({ endTime: '2026-12-01T11:00:00Z' }).expect(200);
+    expect(update.mock.calls[0]![0].data).toEqual({
+      endTime: new Date('2026-12-01T11:00:00Z'), scheduleVersion: { increment: 1 },
+    });
+    expect(updateDeadlines).not.toHaveBeenCalled();
+  });
+
+  it('preserves the version when the same instants are sent with another UTC offset', async () => {
+    await request(app.getHttpServer()).patch(`/events/${event.id}`).set('Cookie', cookie)
+      .send({ startTime: '2026-12-01T14:30:00+05:30', endTime: '2026-12-01T15:30:00+05:30' }).expect(200);
+    expect(update.mock.calls[0]![0].data).toEqual({ startTime: event.startTime, endTime: event.endTime });
+    expect(updateDeadlines).not.toHaveBeenCalled();
   });
 
   it.each([

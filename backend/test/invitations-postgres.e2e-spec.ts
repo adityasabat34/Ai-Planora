@@ -57,8 +57,9 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     return request(app.getHttpServer()).post(`/events/${eventId}/invitations`).set('Cookie', cookie).send({ email });
   }
 
-  function respond(invitationId: string, status: 'ACCEPTED' | 'DECLINED', cookie = guestCookie) {
-    return request(app.getHttpServer()).put(`/invitations/${invitationId}/response`).set('Cookie', cookie).send({ status });
+  function respond(invitationId: string, status: 'ACCEPTED' | 'DECLINED', scheduleVersion = 1, cookie = guestCookie) {
+    return request(app.getHttpServer()).put(`/invitations/${invitationId}/response`)
+      .set('Cookie', cookie).send({ status, scheduleVersion });
   }
 
   function moveStart(eventId: string, startTime: Date) {
@@ -164,7 +165,7 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
   it('records one acceptance and one membership for simultaneous accepts', async () => {
     const event = await createEvent(hoursFromNow(2));
     const { body: invitation } = await invite(event.id, guestEmail).expect(201);
-    await respond(invitation.id, 'ACCEPTED', inboxCookie).expect(404);
+    await respond(invitation.id, 'ACCEPTED', 1, inboxCookie).expect(404);
 
     const [first, second] = await Promise.all([
       respond(invitation.id, 'ACCEPTED').expect(200), respond(invitation.id, 'ACCEPTED').expect(200),
@@ -191,10 +192,35 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     const pastEvent = await createEvent();
     const { body: pending } = await invite(pastEvent.id, guestEmail).expect(201);
     await moveStart(pastEvent.id, hoursFromNow(-1));
-    await respond(pending.id, 'ACCEPTED').expect(409);
+    const expired = await respond(pending.id, 'ACCEPTED', 2).expect(409);
+    expect(expired.body.message).toBe('Invitation has expired');
     expect(await db.eventMember.count({ where: { eventId: pastEvent.id } })).toBe(0);
     await request(app.getHttpServer()).delete(`/events/${pastEvent.id}`).set('Cookie', ownerCookie).expect(204);
     await respond(pending.id, 'DECLINED').expect(404);
+  });
+
+  it('returns the rescheduled times for an old reply and records a reply to the current version', async () => {
+    const event = await createEvent();
+    const { body: invitation } = await invite(event.id, guestEmail).expect(201);
+    const preview = () => request(app.getHttpServer()).get(`/invitations/${invitation.id}`).set('Cookie', guestCookie);
+    expect((await preview().expect(200)).body.event.scheduleVersion).toBe(1);
+
+    const earlierStart = hoursFromNow(3);
+    await moveStart(event.id, earlierStart);
+    const current = {
+      startTime: earlierStart.toISOString(), endTime: event.endTime.toISOString(), timeZone: 'UTC', scheduleVersion: 2,
+    };
+    const stale = await respond(invitation.id, 'ACCEPTED', 1).expect(409);
+    expect(stale.body.code).toBe('EVENT_SCHEDULE_CHANGED');
+    expect(stale.body.event).toEqual(current);
+    expect((await preview().expect(200)).body).toMatchObject({ status: 'PENDING', event: current });
+    expect(await db.eventMember.count({ where: { eventId: event.id } })).toBe(0);
+
+    const accepted = await respond(invitation.id, 'ACCEPTED', stale.body.event.scheduleVersion).expect(200);
+    expect(accepted.body.status).toBe('ACCEPTED');
+    expect(await db.eventMember.count({ where: { eventId: event.id, userId: guestId } })).toBe(1);
+    await respond(invitation.id, 'ACCEPTED', 1).expect(409);
+    expect((await respond(invitation.id, 'ACCEPTED', 2).expect(200)).body).toEqual(accepted.body);
   });
 
   it('serializes an invitation with a concurrent reschedule and never reopens an expired invite', async () => {
@@ -308,7 +334,8 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
         status: 'EXPIRED',
         organizer: { fullName: 'Invitation test user', username: ownerId.replaceAll('-', '').slice(0, 30), email: `${ownerId}@example.test` },
         event: {
-          title: calendar.body.title, startTime: calendar.body.startTime, endTime: calendar.body.endTime, timeZone: 'UTC',
+          title: calendar.body.title, startTime: calendar.body.startTime, endTime: calendar.body.endTime,
+          timeZone: 'UTC', scheduleVersion: 1,
         },
       });
       await riya.get(`/invitations/${live.body.id}`).expect(200).expect(({ body }) => {
@@ -413,7 +440,7 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     await openEvent(guestCookie).expect(404);
 
     const { body: otherInvitation } = await invite(event.id, inboxEmail).expect(201);
-    await respond(otherInvitation.id, 'DECLINED', inboxCookie).expect(200);
+    await respond(otherInvitation.id, 'DECLINED', 1, inboxCookie).expect(200);
     await openEvent(inboxCookie).expect(404);
 
     await respond(invitation.id, 'ACCEPTED').expect(200);
