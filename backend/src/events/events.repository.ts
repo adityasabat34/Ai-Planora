@@ -91,22 +91,24 @@ export class EventsRepository {
   }
 
   async updateOwned(id: string, ownerId: string, data: UpdateEventInput, expectedSchedule?: EventSchedule) {
+    const { startTime, endTime } = data;
+    const startChanged = startTime !== undefined && startTime.getTime() !== expectedSchedule?.startTime.getTime();
+    const endChanged = endTime !== undefined && endTime.getTime() !== expectedSchedule?.endTime.getTime();
     try {
       const updateEvent = this.prisma.event.update({
-        // Compare the schedule and write atomically to preserve a valid range under concurrent edits.
+        // The version also catches a concurrent edit that moved the schedule back to the same times.
         where: { id, ownerId, deletedAt: null, ...expectedSchedule },
-        data,
+        data: { ...data, ...((startChanged || endChanged) && { scheduleVersion: { increment: 1 } }) },
         select: {
           id: true, ownerId: true, title: true, startTime: true, endTime: true,
           location: true, privateNote: true, createdAt: true, updatedAt: true,
         },
       });
-      const newStart = data.startTime;
-      if (!newStart || newStart.getTime() === expectedSchedule?.startTime.getTime()) return await updateEvent;
+      if (!startChanged) return await updateEvent;
 
       // The event update locks the row first, exactly as invitation creation does.
       // Update all pending deadlines in one statement, preserving a deadline that already elapsed.
-      const startInstant = newStart.toISOString();
+      const startInstant = startTime.toISOString();
       const [event] = await this.prisma.$transaction([updateEvent, this.prisma.$executeRaw`
         UPDATE "EventInvitation"
         SET "expiresAt" = CASE WHEN "expiresAt" <= statement_timestamp() THEN "expiresAt"
@@ -149,6 +151,7 @@ export class EventsRepository {
         title: true,
         startTime: true,
         endTime: true,
+        scheduleVersion: true,
         location: true,
         privateNote: true,
         createdAt: true,

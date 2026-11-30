@@ -15,4 +15,4 @@ export type UpdateEventInput = {
   privateNote?: string | null;
 };
 
-export type EventSchedule = { startTime: Date; endTime: Date };
+export type EventSchedule = { startTime: Date; endTime: Date; scheduleVersion: number };

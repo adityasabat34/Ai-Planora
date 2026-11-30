@@ -60,10 +60,12 @@ export class EventsService {
     if (input.location !== undefined) data.location = input.location;
     if (input.privateNote !== undefined) data.privateNote = input.privateNote;
 
-    const changesSchedule = input.startTime !== undefined || input.endTime !== undefined;
+    const includesSchedule = input.startTime !== undefined || input.endTime !== undefined;
     const updated = await this.eventsRepository.updateOwned(
       id, ownerId, data,
-      changesSchedule ? { startTime: existing.startTime, endTime: existing.endTime } : undefined,
+      includesSchedule ? {
+        startTime: existing.startTime, endTime: existing.endTime, scheduleVersion: existing.scheduleVersion,
+      } : undefined,
     );
     if (!updated) {
       await this.findOwnedById(ownerId, id);
