@@ -86,6 +86,8 @@ model EventMember {
   joinedAt    DateTime @default(now()) @db.Timestamptz
   privateNote String?
 
+  confirmedScheduleVersion Int
+
   event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
   user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
 

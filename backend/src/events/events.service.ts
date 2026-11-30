@@ -1,7 +1,10 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { paginateByCursor } from '../common/cursor-pagination.js';
 import type { CursorPaginationQueryDto } from '../common/dto/cursor-pagination-query.dto.js';
+import type { ScheduleResponseDto } from '../common/dto/schedule-response.dto.js';
+import { InvitationStatus } from '../generated/prisma/client.js';
 import type { CreateEventDto } from './dto/create-event.dto.js';
+import { eventScheduleChanged } from './event-schedule.js';
 import { EventsRepository } from './events.repository.js';
 import type { ListEventsQueryDto } from './dto/list-events-query.dto.js';
 import type { UpdateEventDto } from './dto/update-event.dto.js';
@@ -92,6 +95,24 @@ export class EventsService {
     const event = await this.eventsRepository.findByIdForViewer(id, viewerId);
     if (!event) throw new NotFoundException('Event not found');
     return event;
+  }
+
+  reconfirm(attendeeId: string, id: string, { status, scheduleVersion }: ScheduleResponseDto) {
+    return this.eventsRepository.withLockedMemberSchedule(id, attendeeId, async (tx, schedule) => {
+      if (!schedule) throw new NotFoundException('Event not found');
+      if (schedule.scheduleVersion !== scheduleVersion) throw eventScheduleChanged(schedule);
+
+      const accepted = status === InvitationStatus.ACCEPTED;
+      if (schedule.confirmedScheduleVersion === scheduleVersion) {
+        if (accepted) return;
+        throw new ConflictException('No reconfirmation is pending');
+      }
+
+      const result = accepted
+        ? await this.eventsRepository.confirmMembershipSchedule(tx, id, attendeeId, scheduleVersion)
+        : await this.eventsRepository.removeMembership(tx, id, attendeeId);
+      if (result.count === 0) throw new NotFoundException('Event not found');
+    });
   }
 
   private async findOwnedById(ownerId: string, id: string) {

@@ -1,7 +1,7 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service.js';
 import { isPrismaError, PRISMA_ERROR_CODES } from '../database/prisma-errors.js';
-import type { Prisma } from '../generated/prisma/client.js';
+import { Prisma, type EventMember } from '../generated/prisma/client.js';
 import type { CreateEventInput, EventSchedule, UpdateEventInput } from './events.types.js';
 import { EVENT_CLEANUP_BATCH_SIZE } from './events.constants.js';
 import { INITIAL_INVITATION_LIFETIME_MS } from '../invitations/invitation-expiry.js';
@@ -14,18 +14,23 @@ function visibleEventQuery(viewerId: string) {
     },
     select: {
       id: true, ownerId: true, title: true, startTime: true, endTime: true,
-      location: true, privateNote: true, createdAt: true, updatedAt: true,
-      members: { where: { userId: viewerId }, select: { privateNote: true } },
+      location: true, privateNote: true, createdAt: true, updatedAt: true, scheduleVersion: true,
+      members: { where: { userId: viewerId }, select: { privateNote: true, confirmedScheduleVersion: true } },
     },
   } satisfies { where: Prisma.EventWhereInput; select: Prisma.EventSelect };
 }
 
 type VisibleEvent = Prisma.EventGetPayload<{ select: ReturnType<typeof visibleEventQuery>['select'] }>;
+type MemberSchedule = EventSchedule & Pick<EventMember, 'confirmedScheduleVersion'>;
 
-function withViewerNote({ members, privateNote, ...event }: VisibleEvent, viewerId: string) {
+function toVisibleEvent({ members, privateNote, scheduleVersion, ...event }: VisibleEvent, viewerId: string) {
+  const isOwner = event.ownerId === viewerId;
+  const [membership] = members;
   return {
     ...event,
-    privateNote: event.ownerId === viewerId ? privateNote : (members[0]?.privateNote ?? null),
+    scheduleVersion,
+    privateNote: isOwner ? privateNote : (membership?.privateNote ?? null),
+    awaitingReconfirmation: !isOwner && membership !== undefined && membership.confirmedScheduleVersion !== scheduleVersion,
   };
 }
 
@@ -133,13 +138,43 @@ export class EventsRepository {
       ...(cursor !== undefined && { cursor: { id: cursor } }),
       select,
     });
-    return events.map(event => withViewerNote(event, viewerId));
+    return events.map(event => toVisibleEvent(event, viewerId));
   }
 
   async findByIdForViewer(id: string, viewerId: string) {
     const { where, select } = visibleEventQuery(viewerId);
     const event = await this.prisma.event.findUnique({ where: { id, ...where }, select });
-    return event && withViewerNote(event, viewerId);
+    return event && toVisibleEvent(event, viewerId);
+  }
+
+  withLockedMemberSchedule<T>(
+    eventId: string,
+    userId: string,
+    work: (tx: Prisma.TransactionClient, schedule: MemberSchedule | null) => Promise<T>,
+  ) {
+    return this.prisma.$transaction(async tx => {
+      // Take the event lock before reading the membership, so replies use the same order as reschedules.
+      const [event] = await tx.$queryRaw<EventSchedule[]>`
+        SELECT e."startTime", e."endTime", e."scheduleVersion" FROM "Event" e
+        JOIN "EventMember" m ON m."eventId" = e."id"
+        WHERE e."id" = ${eventId}::uuid AND m."userId" = ${userId}::uuid
+          AND e."deletedAt" IS NULL AND e."ownerId" <> m."userId"
+        FOR NO KEY UPDATE OF e`;
+      if (!event) return work(tx, null);
+
+      const membership = await tx.eventMember.findUnique({
+        where: { eventId_userId: { eventId, userId } }, select: { confirmedScheduleVersion: true },
+      });
+      return work(tx, membership && { ...event, ...membership });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+  }
+
+  confirmMembershipSchedule(tx: Prisma.TransactionClient, eventId: string, userId: string, confirmedScheduleVersion: number) {
+    return tx.eventMember.updateMany({ where: { eventId, userId }, data: { confirmedScheduleVersion } });
+  }
+
+  removeMembership(tx: Prisma.TransactionClient, eventId: string, userId: string) {
+    return tx.eventMember.deleteMany({ where: { eventId, userId } });
   }
 
   findByIdAndOwner(id: string, ownerId: string) {

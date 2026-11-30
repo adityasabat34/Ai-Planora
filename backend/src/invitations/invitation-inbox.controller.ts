@@ -2,8 +2,8 @@ import { Body, Controller, Get, Header, Param, ParseUUIDPipe, Put, Query, UseGua
 import { AccessTokenGuard } from '../auth/access-token.guard.js';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { CursorPaginationQueryDto } from '../common/dto/cursor-pagination-query.dto.js';
+import { ScheduleResponseDto } from '../common/dto/schedule-response.dto.js';
 import { UsernameRequiredGuard } from '../users/username-required.guard.js';
-import { RespondToInvitationDto } from './dto/respond-to-invitation.dto.js';
 import { InvitationsService } from './invitations.service.js';
 
 @Controller('invitations')
@@ -35,7 +35,7 @@ export class InvitationInboxController {
   respond(
     @CurrentUser('id') recipientId: string,
     @Param('invitationId', ParseUUIDPipe) invitationId: string,
-    @Body(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })) body: RespondToInvitationDto,
+    @Body(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })) body: ScheduleResponseDto,
   ) {
     return this.invitationsService.respond(recipientId, invitationId, body);
   }

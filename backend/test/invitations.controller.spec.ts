@@ -329,7 +329,8 @@ describe('Event invitations', () => {
       });
       if (status === InvitationStatus.ACCEPTED) {
         expect(createMember).toHaveBeenCalledExactlyOnceWith({
-          data: { eventId, userId: inviteeId, joinedAt: now }, select: { eventId: true },
+          data: { eventId, userId: inviteeId, joinedAt: now, confirmedScheduleVersion: schedule.scheduleVersion },
+          select: { eventId: true },
         });
       } else {
         expect(createMember).not.toHaveBeenCalled();

@@ -46,10 +46,10 @@ describe('GET /events', () => {
       title: 'Spans the entire month', startTime: '2026-11-30T10:00:00Z',
       endTime: '2027-01-02T10:00:00Z', privateNote: 'Owner only',
     }];
-    findMany.mockResolvedValue(events.map(event => ({ ...event, members: [] })));
+    findMany.mockResolvedValue(events.map(event => ({ ...event, scheduleVersion: 1, members: [] })));
     const response = await request(app.getHttpServer()).get('/events')
       .set('Cookie', cookie).query(range).expect(200);
-    expect(response.body).toEqual(events);
+    expect(response.body).toEqual(events.map(event => ({ ...event, scheduleVersion: 1, awaitingReconfirmation: false })));
     expect(response.headers['cache-control']).toBe('no-store');
     expect(findMany).toHaveBeenCalledExactlyOnceWith({
       where: {
@@ -59,8 +59,8 @@ describe('GET /events', () => {
       orderBy: [{ startTime: 'asc' }, { id: 'asc' }],
       select: {
         id: true, ownerId: true, title: true, startTime: true, endTime: true,
-        location: true, privateNote: true, createdAt: true, updatedAt: true,
-        members: { where: { userId: user.id }, select: { privateNote: true } },
+        location: true, privateNote: true, createdAt: true, updatedAt: true, scheduleVersion: true,
+        members: { where: { userId: user.id }, select: { privateNote: true, confirmedScheduleVersion: true } },
       },
     });
   });

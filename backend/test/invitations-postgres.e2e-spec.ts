@@ -20,7 +20,8 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
   const inboxUserId = randomUUID();
   const inboxEmail = `${inboxUserId}@example.test`;
   const otherMemberId = randomUUID();
-  const testUserIds = [ownerId, guestId, inboxUserId, otherMemberId];
+  const decliningInviteeId = randomUUID();
+  const testUserIds = [ownerId, guestId, inboxUserId, otherMemberId, decliningInviteeId];
   const signupEmail = `${randomUUID()}@example.test`;
   const googleSignupEmail = `${randomUUID()}@example.test`;
   const frontendInvitationUrl = 'https://calendar.example.test/account/register?source=invitation';
@@ -172,7 +173,9 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     ]);
     expect(second.body).toEqual(first.body);
     expect(first.body).toEqual({ id: invitation.id, status: 'ACCEPTED', respondedAt: expect.any(String) });
-    expect(await db.eventMember.findMany({ where: { eventId: event.id }, select: { userId: true } })).toEqual([{ userId: guestId }]);
+    expect(await db.eventMember.findMany({
+      where: { eventId: event.id }, select: { userId: true, confirmedScheduleVersion: true },
+    })).toEqual([{ userId: guestId, confirmedScheduleVersion: 1 }]);
     const read = await request(app.getHttpServer()).get(`/events/${event.id}/invitations/${invitation.id}`)
       .set('Cookie', ownerCookie).expect(200);
     expect(read.body).toMatchObject(first.body);
@@ -199,7 +202,7 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     await respond(pending.id, 'DECLINED').expect(404);
   });
 
-  it('returns the rescheduled times for an old reply and records a reply to the current version', async () => {
+  it('returns the rescheduled times for an old reply and saves the version the attendee accepts', async () => {
     const event = await createEvent();
     const { body: invitation } = await invite(event.id, guestEmail).expect(201);
     const preview = () => request(app.getHttpServer()).get(`/invitations/${invitation.id}`).set('Cookie', guestCookie);
@@ -218,9 +221,89 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
 
     const accepted = await respond(invitation.id, 'ACCEPTED', stale.body.event.scheduleVersion).expect(200);
     expect(accepted.body.status).toBe('ACCEPTED');
-    expect(await db.eventMember.count({ where: { eventId: event.id, userId: guestId } })).toBe(1);
+    const membership = () => db.eventMember.findUniqueOrThrow({
+      where: { eventId_userId: { eventId: event.id, userId: guestId } },
+      select: { confirmedScheduleVersion: true },
+    });
+    expect((await membership()).confirmedScheduleVersion).toBe(2);
     await respond(invitation.id, 'ACCEPTED', 1).expect(409);
     expect((await respond(invitation.id, 'ACCEPTED', 2).expect(200)).body).toEqual(accepted.body);
+
+    await moveStart(event.id, hoursFromNow(4));
+    expect((await respond(invitation.id, 'ACCEPTED', 3).expect(200)).body).toEqual(accepted.body);
+    expect((await membership()).confirmedScheduleVersion).toBe(2);
+  });
+
+  it('keeps events visible while showing reconfirmation only to attendees on an older schedule', async () => {
+    const event = await createEvent();
+    const { body: firstInvitation } = await invite(event.id, guestEmail).expect(201);
+    const { body: secondInvitation } = await invite(event.id, `${otherMemberId}@example.test`).expect(201);
+    const otherMemberCookie = `access_token=${await app.get(JwtService).signAsync({ sub: otherMemberId })}`;
+    const openEvent = (cookie: string) => request(app.getHttpServer()).get(`/events/${event.id}`).set('Cookie', cookie);
+    const calendar = (cookie: string) => request(app.getHttpServer()).get('/events').set('Cookie', cookie).query({
+      from: hoursFromNow(0).toISOString(), to: hoursFromNow(96).toISOString(),
+    });
+
+    await respond(firstInvitation.id, 'ACCEPTED').expect(200);
+    expect((await openEvent(guestCookie).expect(200)).body.awaitingReconfirmation).toBe(false);
+
+    const newStart = hoursFromNow(3);
+    await moveStart(event.id, newStart);
+    await respond(secondInvitation.id, 'ACCEPTED', 2, otherMemberCookie).expect(200);
+
+    const awaiting = { id: event.id, startTime: newStart.toISOString(), awaitingReconfirmation: true };
+    expect((await openEvent(guestCookie).expect(200)).body).toMatchObject(awaiting);
+    expect((await calendar(guestCookie).expect(200)).body).toContainEqual(expect.objectContaining(awaiting));
+    expect((await openEvent(otherMemberCookie).expect(200)).body.awaitingReconfirmation).toBe(false);
+    expect((await openEvent(ownerCookie).expect(200)).body.awaitingReconfirmation).toBe(false);
+  });
+
+  it('lets members reconfirm the current version or leave the event', async () => {
+    const event = await createEvent();
+    const { body: firstInvitation } = await invite(event.id, guestEmail).expect(201);
+    const { body: secondInvitation } = await invite(event.id, `${otherMemberId}@example.test`).expect(201);
+    const { body: declinedInvitation } = await invite(event.id, `${decliningInviteeId}@example.test`).expect(201);
+    const otherMemberCookie = `access_token=${await app.get(JwtService).signAsync({ sub: otherMemberId })}`;
+    const decliningInviteeCookie = `access_token=${await app.get(JwtService).signAsync({ sub: decliningInviteeId })}`;
+    await respond(firstInvitation.id, 'ACCEPTED').expect(200);
+    await respond(secondInvitation.id, 'ACCEPTED', 1, otherMemberCookie).expect(200);
+    await respond(declinedInvitation.id, 'DECLINED', 1, decliningInviteeCookie).expect(200);
+
+    const path = `/events/${event.id}`;
+    const openEvent = (cookie: string) => request(app.getHttpServer()).get(path).set('Cookie', cookie);
+    const reconfirm = (status: 'ACCEPTED' | 'DECLINED', scheduleVersion: number, cookie = guestCookie) =>
+      request(app.getHttpServer()).put(`${path}/reconfirmation`).set('Cookie', cookie).send({ status, scheduleVersion });
+    const newStart = hoursFromNow(5);
+    await moveStart(event.id, newStart);
+    const { body: current } = await openEvent(guestCookie).expect(200);
+    expect(current).toMatchObject({ scheduleVersion: 2, awaitingReconfirmation: true });
+
+    await request(app.getHttpServer()).put(`${path}/reconfirmation`).send({ status: 'ACCEPTED', scheduleVersion: 2 }).expect(401);
+    await request(app.getHttpServer()).put(`${path}/reconfirmation`).set('Cookie', guestCookie).send({ status: 'ACCEPTED' }).expect(400);
+    await reconfirm('ACCEPTED', 2, ownerCookie).expect(404);
+    await reconfirm('ACCEPTED', 2, decliningInviteeCookie).expect(404);
+    const stale = await reconfirm('DECLINED', 1).expect(409);
+    expect(stale.body).toMatchObject({
+      code: 'EVENT_SCHEDULE_CHANGED',
+      event: { startTime: newStart.toISOString(), endTime: event.endTime.toISOString(), scheduleVersion: 2, timeZone: 'UTC' },
+    });
+    expect((await openEvent(guestCookie).expect(200)).body.awaitingReconfirmation).toBe(true);
+
+    await Promise.all([
+      reconfirm('ACCEPTED', current.scheduleVersion).expect(204),
+      reconfirm('ACCEPTED', current.scheduleVersion).expect(204),
+    ]);
+    expect((await openEvent(guestCookie).expect(200)).body.awaitingReconfirmation).toBe(false);
+    await reconfirm('DECLINED', 2).expect(409);
+
+    await reconfirm('DECLINED', 2, otherMemberCookie).expect(204);
+    await reconfirm('DECLINED', 2, otherMemberCookie).expect(404);
+    await openEvent(otherMemberCookie).expect(404);
+    const { body: calendar } = await request(app.getHttpServer()).get('/events').set('Cookie', otherMemberCookie)
+      .query({ from: hoursFromNow(0).toISOString(), to: hoursFromNow(96).toISOString() }).expect(200);
+    expect(calendar).not.toContainEqual(expect.objectContaining({ id: event.id }));
+    await respond(secondInvitation.id, 'ACCEPTED', 2, otherMemberCookie).expect(200);
+    await openEvent(otherMemberCookie).expect(404);
   });
 
   it('serializes an invitation with a concurrent reschedule and never reopens an expired invite', async () => {
@@ -407,7 +490,9 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     await db.eventMember.update({
       where: { eventId_userId: { eventId: joined, userId: guestId } }, data: { privateNote: 'Guest member note' },
     });
-    await db.eventMember.create({ data: { eventId: joinedWithoutNote, userId: otherMemberId, privateNote: 'Another member note' } });
+    await db.eventMember.create({ data: {
+      eventId: joinedWithoutNote, userId: otherMemberId, privateNote: 'Another member note', confirmedScheduleVersion: 1,
+    } });
     await request(app.getHttpServer()).delete(`/events/${deleted}`).set('Cookie', ownerCookie).expect(204);
 
     const range = { from: '2036-02-01T00:00:00Z', to: '2036-03-01T00:00:00Z' };

@@ -3,11 +3,11 @@ import { InvitationStatus } from '../../generated/prisma/client.js';
 
 const responseStatuses = [InvitationStatus.ACCEPTED, InvitationStatus.DECLINED] as const;
 
-export type InvitationResponseStatus = typeof responseStatuses[number];
+export type ScheduleResponseStatus = typeof responseStatuses[number];
 
-export class RespondToInvitationDto {
+export class ScheduleResponseDto {
   @IsIn(responseStatuses)
-  status!: InvitationResponseStatus;
+  status!: ScheduleResponseStatus;
 
   @IsInt()
   @Min(1)

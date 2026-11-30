@@ -1,9 +1,9 @@
 import { Injectable } from '@nestjs/common';
+import type { ScheduleResponseStatus } from '../common/dto/schedule-response.dto.js';
 import { lockInvitationEmail } from '../database/lock-invitation-email.js';
 import { PrismaService } from '../database/prisma.service.js';
 import type { EventSchedule } from '../events/events.types.js';
-import { Prisma, type EventInvitation } from '../generated/prisma/client.js';
-import type { InvitationResponseStatus } from './dto/respond-to-invitation.dto.js';
+import { Prisma, type EventInvitation, type EventMember } from '../generated/prisma/client.js';
 
 const inboxInvitationSelect = {
   id: true, status: true, createdAt: true, expiresAt: true,
@@ -147,12 +147,12 @@ export class InvitationsRepository {
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
-  recordResponse(tx: Prisma.TransactionClient, id: string, status: InvitationResponseStatus, respondedAt: Date) {
+  recordResponse(tx: Prisma.TransactionClient, id: string, status: ScheduleResponseStatus, respondedAt: Date) {
     return tx.eventInvitation.update({ where: { id }, data: { status, respondedAt }, select: responseSelect });
   }
 
-  addMember(tx: Prisma.TransactionClient, eventId: string, userId: string, joinedAt: Date) {
-    return tx.eventMember.create({ data: { eventId, userId, joinedAt }, select: { eventId: true } });
+  addMember(tx: Prisma.TransactionClient, data: Pick<EventMember, 'eventId' | 'userId' | 'joinedAt' | 'confirmedScheduleVersion'>) {
+    return tx.eventMember.create({ data, select: { eventId: true } });
   }
 
   findForRecipient(recipientId: string, take: number, cursor?: string) {

@@ -42,7 +42,7 @@ describe('Events endpoints', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     findUnique.mockResolvedValue(user);
-    findEvent.mockResolvedValue({ ...savedEvent, members: [] });
+    findEvent.mockResolvedValue({ ...savedEvent, scheduleVersion: 1, members: [] });
     create.mockImplementation(async ({ data }) => ({
       id: '9877aa6d-9c1e-4320-9db6-83cb979833a0', ...data,
       location: data.location ?? null, privateNote: data.privateNote ?? null,
@@ -56,7 +56,7 @@ describe('Events endpoints', () => {
     it('returns the owned event including its private note', async () => {
       const response = await request(app.getHttpServer()).get(`/events/${savedEvent.id}`)
         .set('Cookie', cookie).expect(200);
-      expect(response.body).toEqual(savedEvent);
+      expect(response.body).toEqual({ ...savedEvent, scheduleVersion: 1, awaitingReconfirmation: false });
       expect(response.headers['cache-control']).toBe('no-store');
       expect(findEvent).toHaveBeenCalledExactlyOnceWith({
         where: {
@@ -65,8 +65,8 @@ describe('Events endpoints', () => {
         },
         select: {
           id: true, ownerId: true, title: true, startTime: true, endTime: true,
-          location: true, privateNote: true, createdAt: true, updatedAt: true,
-          members: { where: { userId: user.id }, select: { privateNote: true } },
+          location: true, privateNote: true, createdAt: true, updatedAt: true, scheduleVersion: true,
+          members: { where: { userId: user.id }, select: { privateNote: true, confirmedScheduleVersion: true } },
         },
       });
     });

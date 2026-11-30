@@ -1,8 +1,9 @@
-import { Body, Controller, Delete, Get, Header, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, Res, UseGuards, ValidationPipe } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res, UseGuards, ValidationPipe } from '@nestjs/common';
 import type { Response } from 'express';
 import { AccessTokenGuard } from '../auth/access-token.guard.js';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { CursorPaginationQueryDto } from '../common/dto/cursor-pagination-query.dto.js';
+import { ScheduleResponseDto } from '../common/dto/schedule-response.dto.js';
 import { UsernameRequiredGuard } from '../users/username-required.guard.js';
 import { CreateEventDto } from './dto/create-event.dto.js';
 import { EventsService } from './events.service.js';
@@ -67,6 +68,17 @@ export class EventsController {
     @Param('id', new ParseUUIDPipe()) id: string,
   ) {
     return this.eventsService.findById(viewerId, id);
+  }
+
+  @Put(':id/reconfirmation')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Header('Cache-Control', 'no-store')
+  reconfirm(
+    @CurrentUser('id') attendeeId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })) body: ScheduleResponseDto,
+  ) {
+    return this.eventsService.reconfirm(attendeeId, id, body);
   }
 
   @Post()
