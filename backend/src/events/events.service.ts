@@ -46,7 +46,7 @@ export class EventsService {
     if (!Object.values(input).some(value => value !== undefined)) {
       throw new BadRequestException('Provide at least one event field to update');
     }
-    const existing = await this.findById(ownerId, id);
+    const existing = await this.findOwnedById(ownerId, id);
     const startTime = input.startTime === undefined ? existing.startTime : new Date(input.startTime);
     const endTime = input.endTime === undefined ? existing.endTime : new Date(input.endTime);
     if (!(startTime.getTime() < endTime.getTime())) {
@@ -66,7 +66,7 @@ export class EventsService {
       changesSchedule ? { startTime: existing.startTime, endTime: existing.endTime } : undefined,
     );
     if (!updated) {
-      await this.findById(ownerId, id);
+      await this.findOwnedById(ownerId, id);
       throw new ConflictException('Event schedule changed. Reload and retry');
     }
     return updated;
@@ -86,7 +86,13 @@ export class EventsService {
     );
   }
 
-  async findById(ownerId: string, id: string) {
+  async findById(viewerId: string, id: string) {
+    const event = await this.eventsRepository.findByIdForViewer(id, viewerId);
+    if (!event) throw new NotFoundException('Event not found');
+    return event;
+  }
+
+  private async findOwnedById(ownerId: string, id: string) {
     const event = await this.eventsRepository.findByIdAndOwner(id, ownerId);
     if (!event) {
       throw new NotFoundException('Event not found');

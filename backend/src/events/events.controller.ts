@@ -63,10 +63,10 @@ export class EventsController {
   @Get(':id')
   @Header('Cache-Control', 'no-store')
   findById(
-    @CurrentUser('id') ownerId: string,
+    @CurrentUser('id') viewerId: string,
     @Param('id', new ParseUUIDPipe()) id: string,
   ) {
-    return this.eventsService.findById(ownerId, id);
+    return this.eventsService.findById(viewerId, id);
   }
 
   @Post()

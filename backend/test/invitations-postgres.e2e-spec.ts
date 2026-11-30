@@ -404,4 +404,34 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     const organizer = await calendar({}, ownerCookie).expect(200);
     expect(organizer.body).toContainEqual(expect.objectContaining({ id: joined, privateNote: 'Organizer note' }));
   });
+
+  it('lets attendees open accepted events while keeping private notes and edits scoped to their owners', async () => {
+    const event = await createEvent();
+    const path = `/events/${event.id}`;
+    const openEvent = (cookie: string) => request(app.getHttpServer()).get(path).set('Cookie', cookie);
+    const { body: invitation } = await invite(event.id, guestEmail).expect(201);
+    await openEvent(guestCookie).expect(404);
+
+    const { body: otherInvitation } = await invite(event.id, inboxEmail).expect(201);
+    await respond(otherInvitation.id, 'DECLINED', inboxCookie).expect(200);
+    await openEvent(inboxCookie).expect(404);
+
+    await respond(invitation.id, 'ACCEPTED').expect(200);
+    const { body: joinedEvent } = await openEvent(guestCookie).expect(200).expect('Cache-Control', 'no-store');
+    expect(joinedEvent).toMatchObject({ id: event.id, title: event.title, ownerId, privateNote: null });
+    expect(joinedEvent).not.toHaveProperty('members');
+    await db.eventMember.update({
+      where: { eventId_userId: { eventId: event.id, userId: guestId } }, data: { privateNote: 'Attendee only' },
+    });
+    expect((await openEvent(guestCookie).expect(200)).body.privateNote).toBe('Attendee only');
+    expect((await openEvent(ownerCookie).expect(200)).body.privateNote).toBe('Owner only');
+
+    await request(app.getHttpServer()).patch(path).set('Cookie', guestCookie).send({ title: 'Changed by attendee' }).expect(404);
+    await request(app.getHttpServer()).delete(path).set('Cookie', guestCookie).expect(404);
+    await request(app.getHttpServer()).patch(path).set('Cookie', ownerCookie).send({ title: 'Changed by owner' }).expect(200);
+    expect((await openEvent(guestCookie).expect(200)).body.title).toBe('Changed by owner');
+
+    await request(app.getHttpServer()).delete(path).set('Cookie', ownerCookie).expect(204);
+    await openEvent(guestCookie).expect(404);
+  });
 });

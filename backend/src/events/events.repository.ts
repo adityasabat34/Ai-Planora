@@ -1,9 +1,33 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service.js';
 import { isPrismaError, PRISMA_ERROR_CODES } from '../database/prisma-errors.js';
+import type { Prisma } from '../generated/prisma/client.js';
 import type { CreateEventInput, EventSchedule, UpdateEventInput } from './events.types.js';
 import { EVENT_CLEANUP_BATCH_SIZE } from './events.constants.js';
 import { INITIAL_INVITATION_LIFETIME_MS } from '../invitations/invitation-expiry.js';
+
+function visibleEventQuery(viewerId: string) {
+  return {
+    where: {
+      OR: [{ ownerId: viewerId }, { members: { some: { userId: viewerId } } }],
+      deletedAt: null,
+    },
+    select: {
+      id: true, ownerId: true, title: true, startTime: true, endTime: true,
+      location: true, privateNote: true, createdAt: true, updatedAt: true,
+      members: { where: { userId: viewerId }, select: { privateNote: true } },
+    },
+  } satisfies { where: Prisma.EventWhereInput; select: Prisma.EventSelect };
+}
+
+type VisibleEvent = Prisma.EventGetPayload<{ select: ReturnType<typeof visibleEventQuery>['select'] }>;
+
+function withViewerNote({ members, privateNote, ...event }: VisibleEvent, viewerId: string) {
+  return {
+    ...event,
+    privateNote: event.ownerId === viewerId ? privateNote : (members[0]?.privateNote ?? null),
+  };
+}
 
 @Injectable()
 export class EventsRepository {
@@ -98,34 +122,22 @@ export class EventsRepository {
   }
 
   async findOverlapping(viewerId: string, from: Date, to: Date, take?: number, cursor?: string) {
+    const { where, select } = visibleEventQuery(viewerId);
     const events = await this.prisma.event.findMany({
       // Half-open intervals: merely touching either boundary is not an overlap.
-      where: {
-        OR: [{ ownerId: viewerId }, { members: { some: { userId: viewerId } } }],
-        deletedAt: null,
-        startTime: { lt: to },
-        endTime: { gt: from },
-      },
+      where: { ...where, startTime: { lt: to }, endTime: { gt: from } },
       orderBy: [{ startTime: 'asc' }, { id: 'asc' }],
       ...(take !== undefined && { take }),
       ...(cursor !== undefined && { cursor: { id: cursor } }),
-      select: {
-        id: true,
-        ownerId: true,
-        title: true,
-        startTime: true,
-        endTime: true,
-        location: true,
-        privateNote: true,
-        createdAt: true,
-        updatedAt: true,
-        members: { where: { userId: viewerId }, select: { privateNote: true } },
-      },
+      select,
     });
-    return events.map(({ members, privateNote, ...event }) => ({
-      ...event,
-      privateNote: event.ownerId === viewerId ? privateNote : (members[0]?.privateNote ?? null),
-    }));
+    return events.map(event => withViewerNote(event, viewerId));
+  }
+
+  async findByIdForViewer(id: string, viewerId: string) {
+    const { where, select } = visibleEventQuery(viewerId);
+    const event = await this.prisma.event.findUnique({ where: { id, ...where }, select });
+    return event && withViewerNote(event, viewerId);
   }
 
   findByIdAndOwner(id: string, ownerId: string) {

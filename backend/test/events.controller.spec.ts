@@ -21,7 +21,7 @@ describe('Events endpoints', () => {
   };
   const findUnique = vi.fn<() => Promise<PublicUser | null>>();
   const create = vi.fn<(args: { data: CreateEventInput }) => Promise<unknown>>();
-  const findEvent = vi.fn<(args: { where: { id: string; ownerId: string } }) => Promise<unknown>>();
+  const findEvent = vi.fn<(args: Prisma.EventFindUniqueArgs) => Promise<unknown>>();
   const savedEvent = {
     id: '9877aa6d-9c1e-4320-9db6-83cb979833a0', ownerId: user.id, ...body,
     location: null, privateNote: 'Only the owner can read this',
@@ -42,7 +42,7 @@ describe('Events endpoints', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     findUnique.mockResolvedValue(user);
-    findEvent.mockResolvedValue(savedEvent);
+    findEvent.mockResolvedValue({ ...savedEvent, members: [] });
     create.mockImplementation(async ({ data }) => ({
       id: '9877aa6d-9c1e-4320-9db6-83cb979833a0', ...data,
       location: data.location ?? null, privateNote: data.privateNote ?? null,
@@ -59,15 +59,19 @@ describe('Events endpoints', () => {
       expect(response.body).toEqual(savedEvent);
       expect(response.headers['cache-control']).toBe('no-store');
       expect(findEvent).toHaveBeenCalledExactlyOnceWith({
-        where: { id: savedEvent.id, ownerId: user.id, deletedAt: null },
+        where: {
+          id: savedEvent.id, deletedAt: null,
+          OR: [{ ownerId: user.id }, { members: { some: { userId: user.id } } }],
+        },
         select: {
           id: true, ownerId: true, title: true, startTime: true, endTime: true,
           location: true, privateNote: true, createdAt: true, updatedAt: true,
+          members: { where: { userId: user.id }, select: { privateNote: true } },
         },
       });
     });
 
-    it('returns 404 when no owned event matches', async () => {
+    it('returns 404 when no visible event matches', async () => {
       findEvent.mockResolvedValue(null);
       const response = await request(app.getHttpServer()).get(`/events/${savedEvent.id}`)
         .set('Cookie', cookie).expect(404);
@@ -78,15 +82,16 @@ describe('Events endpoints', () => {
     it('uses the requesting account to prevent another user from reading the event', async () => {
       const otherUser = { ...user, id: '97356276-fcad-4ca2-bd41-091ce2344ebe' };
       findUnique.mockResolvedValue(otherUser);
-      findEvent.mockImplementation(async ({ where }) =>
-        where.id === savedEvent.id && where.ownerId === savedEvent.ownerId ? savedEvent : null,
-      );
+      findEvent.mockResolvedValue(null);
       const jwt = app.get(JwtService);
       const otherCookie = `access_token=${await jwt.signAsync({ sub: otherUser.id })}`;
       const response = await request(app.getHttpServer()).get(`/events/${savedEvent.id}`)
         .set('Cookie', otherCookie).expect(404);
       expect(findEvent).toHaveBeenCalledWith(expect.objectContaining({
-        where: { id: savedEvent.id, ownerId: otherUser.id, deletedAt: null },
+        where: {
+          id: savedEvent.id, deletedAt: null,
+          OR: [{ ownerId: otherUser.id }, { members: { some: { userId: otherUser.id } } }],
+        },
       }));
       expect(response.body.message).toBe('Event not found');
       expect(response.body).not.toHaveProperty('privateNote');
