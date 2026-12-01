@@ -6,9 +6,25 @@ import { UsersModule } from './users/users.module.js';
 import { EventsModule } from './events/events.module.js';
 import { InvitationsModule } from './invitations/invitations.module.js';
 import { ScheduleModule } from '@nestjs/schedule';
+import { BullModule } from '@nestjs/bullmq';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { OutboxModule } from './outbox/outbox.module.js';
+import { createRedisQueueOptions } from './outbox/redis-queue.config.js';
 
 @Module({
-  imports: [ScheduleModule.forRoot(), AuthModule, UsersModule, EventsModule, InvitationsModule],
+  imports: [
+    ScheduleModule.forRoot(),
+    BullModule.forRootAsync({
+      imports: [ConfigModule],
+      inject: [ConfigService],
+      useFactory: createRedisQueueOptions,
+    }),
+    AuthModule,
+    UsersModule,
+    EventsModule,
+    InvitationsModule,
+    OutboxModule,
+  ],
   controllers: [AppController],
   providers: [AppService],
 })

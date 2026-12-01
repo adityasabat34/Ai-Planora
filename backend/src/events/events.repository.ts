@@ -1,7 +1,7 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service.js';
 import { isPrismaError, PRISMA_ERROR_CODES } from '../database/prisma-errors.js';
-import { Prisma, type EventMember } from '../generated/prisma/client.js';
+import { NotificationEventType, Prisma, type EventMember } from '../generated/prisma/client.js';
 import { formatEventSchedule } from './event-schedule.js';
 import type { CreateEventInput, EventSchedule, UpdateEventInput } from './events.types.js';
 import { EVENT_CLEANUP_BATCH_SIZE } from './events.constants.js';
@@ -121,15 +121,22 @@ export class EventsRepository {
         },
         select: { version: true },
       });
+      const recordReschedule = this.prisma.outboxEvent.create({
+        data: {
+          type: NotificationEventType.EVENT_RESCHEDULED,
+          payload: { eventId: id, scheduleVersion: expectedSchedule.scheduleVersion + 1 },
+        },
+        select: { id: true },
+      });
       if (!startChanged) {
-        const [event] = await this.prisma.$transaction([updateEvent, saveRevision]);
+        const [event] = await this.prisma.$transaction([updateEvent, recordReschedule, saveRevision]);
         return event;
       }
 
       // The event update locks the row first, exactly as invitation creation does.
       // Update all pending deadlines in one statement, preserving a deadline that already elapsed.
       const startInstant = startTime.toISOString();
-      const [event] = await this.prisma.$transaction([updateEvent, saveRevision, this.prisma.$executeRaw`
+      const [event] = await this.prisma.$transaction([updateEvent, recordReschedule, saveRevision, this.prisma.$executeRaw`
         UPDATE "EventInvitation"
         SET "expiresAt" = CASE WHEN "expiresAt" <= statement_timestamp() THEN "expiresAt"
             ELSE LEAST("createdAt" + ${INITIAL_INVITATION_LIFETIME_MS} * INTERVAL '1 millisecond', ${startInstant}::timestamptz) END,

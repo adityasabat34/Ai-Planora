@@ -1,9 +1,11 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
+import { getQueueToken } from '@nestjs/bullmq';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
 import { AppModule } from './../src/app.module.js';
 import { SchedulerRegistry } from '@nestjs/schedule';
+import { NOTIFICATION_QUEUE } from '../src/outbox/outbox.constants.js';
 
 describe('AppController (e2e)', () => {
   let app: INestApplication<App>;
@@ -11,7 +13,10 @@ describe('AppController (e2e)', () => {
   beforeEach(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(getQueueToken(NOTIFICATION_QUEUE))
+      .useValue({ add: vi.fn() })
+      .compile();
 
     app = moduleFixture.createNestApplication();
     await app.init();
@@ -24,10 +29,9 @@ describe('AppController (e2e)', () => {
       .expect('Hello World!');
   });
 
-  it('registers exactly one expired-event cleanup job', () => {
+  it('registers the event cleanup and outbox dispatch jobs', () => {
     const jobs = app.get(SchedulerRegistry).getCronJobs();
-    expect(jobs.size).toBe(1);
-    expect(jobs.has('expired-event-cleanup')).toBe(true);
+    expect([...jobs.keys()].sort()).toEqual(['expired-event-cleanup', 'outbox-dispatch']);
   });
 
   afterEach(async () => {

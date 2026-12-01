@@ -335,7 +335,7 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     expect(replay.body).toMatchObject({ id: stored.id, status: 'EXPIRED', expiresAt: elapsedStart.toISOString() });
   });
 
-  it('archives each replaced schedule once, including an end-only change', async () => {
+  it('archives and records each reschedule once, including an end-only change', async () => {
     const event = await createEvent(hoursFromNow(12));
     const patch = (body: { title?: string; startTime?: string; endTime?: string }) =>
       request(app.getHttpServer()).patch(`/events/${event.id}`).set('Cookie', ownerCookie).send(body);
@@ -343,10 +343,15 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
       where: { eventId: event.id }, orderBy: { version: 'asc' },
       select: { version: true, startTime: true, endTime: true },
     });
+    const outbox = () => db.outboxEvent.findMany({
+      where: { type: 'EVENT_RESCHEDULED', payload: { path: ['eventId'], equals: event.id } },
+      select: { payload: true, publishedAt: true },
+    });
 
     await patch({ title: 'Renamed' }).expect(200);
     await patch({ startTime: event.startTime.toISOString(), endTime: event.endTime.toISOString() }).expect(200);
     expect(await history()).toEqual([]);
+    expect(await outbox()).toEqual([]);
 
     const newStart = hoursFromNow(8);
     const change = { startTime: newStart.toISOString() };
@@ -360,12 +365,18 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
       { version: 1, startTime: event.startTime, endTime: event.endTime },
       { version: 2, startTime: newStart, endTime: event.endTime },
     ]);
+    const pending = await outbox();
+    expect(pending).toHaveLength(2);
+    expect(pending).toEqual(expect.arrayContaining([
+      { payload: { eventId: event.id, scheduleVersion: 2 }, publishedAt: null },
+      { payload: { eventId: event.id, scheduleVersion: 3 }, publishedAt: null },
+    ]));
     expect(await db.event.findUniqueOrThrow({
       where: { id: event.id }, select: { startTime: true, endTime: true, scheduleVersion: true },
     })).toEqual({ startTime: newStart, endTime: newEnd, scheduleVersion: 3 });
   });
 
-  it('rolls back the event update if its schedule revision cannot be saved', async () => {
+  it('rolls back the reschedule and outbox record if its revision cannot be saved', async () => {
     const event = await createEvent(hoursFromNow(12));
     const { body: invitation } = await invite(event.id, guestEmail).expect(201);
     await db.eventScheduleRevision.create({ data: {
@@ -378,6 +389,7 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
       where: { id: event.id }, select: { startTime: true, scheduleVersion: true },
     })).toEqual({ startTime: event.startTime, scheduleVersion: 1 });
     expect((await storedInvitation(event.id)).expiresAt.toISOString()).toBe(invitation.expiresAt);
+    expect(await db.outboxEvent.count({ where: { payload: { path: ['eventId'], equals: event.id } } })).toBe(0);
   });
 
   it('pages through only this recipient’s visible invites when creation times tie', async () => {
