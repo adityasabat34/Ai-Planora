@@ -22,6 +22,10 @@ describe('Events endpoints', () => {
   const findUnique = vi.fn<() => Promise<PublicUser | null>>();
   const create = vi.fn<(args: { data: CreateEventInput }) => Promise<unknown>>();
   const findEvent = vi.fn<(args: Prisma.EventFindUniqueArgs) => Promise<unknown>>();
+  const findRevision = vi.fn<(args: Prisma.EventScheduleRevisionFindUniqueArgs) => Promise<unknown>>();
+  const database = {
+    user: { findUnique }, event: { create, findUnique: findEvent }, eventScheduleRevision: { findUnique: findRevision },
+  };
   const savedEvent = {
     id: '9877aa6d-9c1e-4320-9db6-83cb979833a0', ownerId: user.id, ...body,
     location: null, privateNote: 'Only the owner can read this',
@@ -30,7 +34,9 @@ describe('Events endpoints', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [EventsModule] })
-      .overrideProvider(PrismaService).useValue({ user: { findUnique }, event: { create, findUnique: findEvent } })
+      .overrideProvider(PrismaService).useValue({
+        ...database, $transaction: (work: (tx: typeof database) => Promise<unknown>) => work(database),
+      })
       .overrideProvider(ConfigService).useValue(new ConfigService({
         JWT_ACCESS_SECRET: 'events-secret-used-only-in-tests', NODE_ENV: 'test',
       })).compile();
@@ -43,6 +49,7 @@ describe('Events endpoints', () => {
     vi.resetAllMocks();
     findUnique.mockResolvedValue(user);
     findEvent.mockResolvedValue({ ...savedEvent, scheduleVersion: 1, members: [] });
+    findRevision.mockResolvedValue(null);
     create.mockImplementation(async ({ data }) => ({
       id: '9877aa6d-9c1e-4320-9db6-83cb979833a0', ...data,
       location: data.location ?? null, privateNote: data.privateNote ?? null,
@@ -56,7 +63,7 @@ describe('Events endpoints', () => {
     it('returns the owned event including its private note', async () => {
       const response = await request(app.getHttpServer()).get(`/events/${savedEvent.id}`)
         .set('Cookie', cookie).expect(200);
-      expect(response.body).toEqual({ ...savedEvent, scheduleVersion: 1, awaitingReconfirmation: false });
+      expect(response.body).toEqual({ ...savedEvent, scheduleVersion: 1, awaitingReconfirmation: false, previousSchedule: null });
       expect(response.headers['cache-control']).toBe('no-store');
       expect(findEvent).toHaveBeenCalledExactlyOnceWith({
         where: {
@@ -69,6 +76,23 @@ describe('Events endpoints', () => {
           members: { where: { userId: user.id }, select: { privateNote: true, confirmedScheduleVersion: true } },
         },
       });
+      expect(findRevision).not.toHaveBeenCalled();
+    });
+
+    it('returns the current event when the confirmed version predates schedule history', async () => {
+      const attendee = { ...user, id: '97356276-fcad-4ca2-bd41-091ce2344ebe' };
+      findUnique.mockResolvedValue(attendee);
+      findEvent.mockResolvedValue({
+        ...savedEvent, scheduleVersion: 3, members: [{ privateNote: null, confirmedScheduleVersion: 1 }],
+      });
+      const attendeeCookie = `access_token=${await app.get(JwtService).signAsync({ sub: attendee.id })}`;
+      const response = await request(app.getHttpServer()).get(`/events/${savedEvent.id}`)
+        .set('Cookie', attendeeCookie).expect(200);
+      expect(response.body).toMatchObject({ scheduleVersion: 3, awaitingReconfirmation: true, previousSchedule: null });
+      expect(findRevision).toHaveBeenCalledExactlyOnceWith({
+        where: { eventId_version: { eventId: savedEvent.id, version: 1 } },
+        select: { version: true, startTime: true, endTime: true },
+      });
     });
 
     it('returns 404 when no visible event matches', async () => {
@@ -77,6 +101,7 @@ describe('Events endpoints', () => {
         .set('Cookie', cookie).expect(404);
       expect(response.body.message).toBe('Event not found');
       expect(response.body).not.toHaveProperty('privateNote');
+      expect(findRevision).not.toHaveBeenCalled();
     });
 
     it('uses the requesting account to prevent another user from reading the event', async () => {

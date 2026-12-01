@@ -25,6 +25,7 @@ describe('PATCH /events/:id', () => {
   const findUser = vi.fn<() => Promise<PublicUser | null>>();
   const findEvent = vi.fn<() => Promise<typeof event | null>>();
   const update = vi.fn<(args: Prisma.EventUpdateArgs) => Promise<unknown>>();
+  const createRevision = vi.fn<(args: Prisma.EventScheduleRevisionCreateArgs) => Promise<unknown>>();
   const updateDeadlines = vi.fn<() => Promise<number>>();
 
   function recordNotFound() {
@@ -35,6 +36,7 @@ describe('PATCH /events/:id', () => {
     const module = await Test.createTestingModule({ imports: [EventsModule] })
       .overrideProvider(PrismaService).useValue({
         user: { findUnique: findUser }, event: { findUnique: findEvent, update },
+        eventScheduleRevision: { create: createRevision },
         $executeRaw: updateDeadlines, $transaction: (operations: Promise<unknown>[]) => Promise.all(operations),
       })
       .overrideProvider(ConfigService).useValue(new ConfigService({
@@ -50,6 +52,7 @@ describe('PATCH /events/:id', () => {
     findUser.mockResolvedValue(user);
     findEvent.mockResolvedValue(event);
     update.mockImplementation(async ({ data }) => ({ ...event, ...data }));
+    createRevision.mockResolvedValue({ version: event.scheduleVersion });
     updateDeadlines.mockResolvedValue(0);
   });
 
@@ -61,6 +64,7 @@ describe('PATCH /events/:id', () => {
     expect(response.body).toMatchObject({ title: 'Renamed', location: 'Home', privateNote: 'Private' });
     expect(response.body.startTime).toBe(event.startTime.toISOString());
     expect(response.headers['cache-control']).toBe('no-store');
+    expect(createRevision).not.toHaveBeenCalled();
     expect(updateDeadlines).not.toHaveBeenCalled();
     expect(update).toHaveBeenCalledExactlyOnceWith({
       where: { id: event.id, ownerId: user.id, deletedAt: null }, data: { title: 'Renamed' },
@@ -96,6 +100,10 @@ describe('PATCH /events/:id', () => {
       },
       data: { startTime: new Date('2026-12-01T09:30:00Z'), scheduleVersion: { increment: 1 } },
     }));
+    expect(createRevision).toHaveBeenCalledExactlyOnceWith({
+      data: { eventId: event.id, version: event.scheduleVersion, startTime: event.startTime, endTime: event.endTime },
+      select: { version: true },
+    });
     expect(updateDeadlines).toHaveBeenCalledOnce();
   });
 
@@ -106,6 +114,7 @@ describe('PATCH /events/:id', () => {
       startTime: new Date('2027-01-01T09:00:00Z'), endTime: new Date('2027-01-03T10:00:00Z'),
       scheduleVersion: { increment: 1 },
     });
+    expect(createRevision).toHaveBeenCalledOnce();
   });
 
   it('increments the version on an end-only change and preserves invitation deadlines', async () => {
@@ -114,6 +123,7 @@ describe('PATCH /events/:id', () => {
     expect(update.mock.calls[0]![0].data).toEqual({
       endTime: new Date('2026-12-01T11:00:00Z'), scheduleVersion: { increment: 1 },
     });
+    expect(createRevision).toHaveBeenCalledOnce();
     expect(updateDeadlines).not.toHaveBeenCalled();
   });
 
@@ -121,6 +131,7 @@ describe('PATCH /events/:id', () => {
     await request(app.getHttpServer()).patch(`/events/${event.id}`).set('Cookie', cookie)
       .send({ startTime: '2026-12-01T14:30:00+05:30', endTime: '2026-12-01T15:30:00+05:30' }).expect(200);
     expect(update.mock.calls[0]![0].data).toEqual({ startTime: event.startTime, endTime: event.endTime });
+    expect(createRevision).not.toHaveBeenCalled();
     expect(updateDeadlines).not.toHaveBeenCalled();
   });
 

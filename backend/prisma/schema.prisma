@@ -19,6 +19,10 @@ enum InvitationStatus {
   EXPIRED
 }
 
+enum NotificationEventType {
+  EVENT_RESCHEDULED
+}
+
 model User {
   id           String       @id @default(uuid()) @db.Uuid
   fullName     String
@@ -33,6 +37,7 @@ model User {
   events              Event[]
   receivedInvitations EventInvitation[]
   eventMemberships    EventMember[]
+  notifications       Notification[]
 }
 
 model Event {
@@ -51,12 +56,25 @@ model Event {
   ownerId String @db.Uuid
   owner   User   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
 
-  invitations EventInvitation[]
-  members     EventMember[]
+  invitations       EventInvitation[]
+  members           EventMember[]
+  scheduleRevisions EventScheduleRevision[]
+  notifications     Notification[]
 
   @@index([ownerId, startTime])
   @@index([ownerId, deletedAt])
   @@index([deletedAt])
+}
+
+model EventScheduleRevision {
+  eventId   String   @db.Uuid
+  version   Int
+  startTime DateTime @db.Timestamptz
+  endTime   DateTime @db.Timestamptz
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@id([eventId, version])
 }
 
 model EventInvitation {
@@ -93,6 +111,37 @@ model EventMember {
 
   @@id([eventId, userId])
   @@index([userId, eventId])
+}
+
+model OutboxEvent {
+  id          String                @id @default(uuid()) @db.Uuid
+  type        NotificationEventType
+  payload     Json
+  createdAt   DateTime              @default(now()) @db.Timestamptz
+  /// Set after all required delivery jobs have been queued.
+  publishedAt DateTime?             @db.Timestamptz
+
+  @@index([publishedAt, createdAt, id])
+}
+
+model Notification {
+  id            String                @id @default(uuid()) @db.Uuid
+  recipientId   String                @db.Uuid
+  /// Retain the deduplication key independently of outbox retention.
+  outboxEventId String                @db.Uuid
+  type          NotificationEventType
+  eventId       String?               @db.Uuid
+  title         String
+  body          String
+  createdAt     DateTime              @default(now()) @db.Timestamptz
+  readAt        DateTime?             @db.Timestamptz
+
+  recipient User   @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+  event     Event? @relation(fields: [eventId], references: [id], onDelete: SetNull)
+
+  @@unique([outboxEventId, recipientId])
+  @@index([recipientId, createdAt, id])
+  @@index([eventId])
 }
 
 model Session {

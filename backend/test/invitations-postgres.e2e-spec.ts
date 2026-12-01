@@ -234,7 +234,7 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     expect((await membership()).confirmedScheduleVersion).toBe(2);
   });
 
-  it('keeps events visible while showing reconfirmation only to attendees on an older schedule', async () => {
+  it('keeps events visible and shows each attendee their last confirmed schedule', async () => {
     const event = await createEvent();
     const { body: firstInvitation } = await invite(event.id, guestEmail).expect(201);
     const { body: secondInvitation } = await invite(event.id, `${otherMemberId}@example.test`).expect(201);
@@ -252,10 +252,21 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     await respond(secondInvitation.id, 'ACCEPTED', 2, otherMemberCookie).expect(200);
 
     const awaiting = { id: event.id, startTime: newStart.toISOString(), awaitingReconfirmation: true };
-    expect((await openEvent(guestCookie).expect(200)).body).toMatchObject(awaiting);
+    const original = {
+      startTime: event.startTime.toISOString(), endTime: event.endTime.toISOString(), scheduleVersion: 1, timeZone: 'UTC',
+    };
+    expect((await openEvent(guestCookie).expect(200)).body).toMatchObject({ ...awaiting, previousSchedule: original });
     expect((await calendar(guestCookie).expect(200)).body).toContainEqual(expect.objectContaining(awaiting));
-    expect((await openEvent(otherMemberCookie).expect(200)).body.awaitingReconfirmation).toBe(false);
-    expect((await openEvent(ownerCookie).expect(200)).body.awaitingReconfirmation).toBe(false);
+    expect((await openEvent(otherMemberCookie).expect(200)).body).toMatchObject({ awaitingReconfirmation: false, previousSchedule: null });
+
+    const latestStart = hoursFromNow(2);
+    await moveStart(event.id, latestStart);
+    const current = { startTime: latestStart.toISOString(), scheduleVersion: 3, awaitingReconfirmation: true };
+    expect((await openEvent(guestCookie).expect(200)).body).toMatchObject({ ...current, previousSchedule: original });
+    expect((await openEvent(otherMemberCookie).expect(200)).body).toMatchObject({
+      ...current, previousSchedule: { ...original, startTime: newStart.toISOString(), scheduleVersion: 2 },
+    });
+    expect((await openEvent(ownerCookie).expect(200)).body).toMatchObject({ awaitingReconfirmation: false, previousSchedule: null });
   });
 
   it('lets members reconfirm the current version or leave the event', async () => {
@@ -322,6 +333,51 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     await moveStart(event.id, hoursFromNow(12));
     const replay = await invite(event.id, email).expect(200);
     expect(replay.body).toMatchObject({ id: stored.id, status: 'EXPIRED', expiresAt: elapsedStart.toISOString() });
+  });
+
+  it('archives each replaced schedule once, including an end-only change', async () => {
+    const event = await createEvent(hoursFromNow(12));
+    const patch = (body: { title?: string; startTime?: string; endTime?: string }) =>
+      request(app.getHttpServer()).patch(`/events/${event.id}`).set('Cookie', ownerCookie).send(body);
+    const history = () => db.eventScheduleRevision.findMany({
+      where: { eventId: event.id }, orderBy: { version: 'asc' },
+      select: { version: true, startTime: true, endTime: true },
+    });
+
+    await patch({ title: 'Renamed' }).expect(200);
+    await patch({ startTime: event.startTime.toISOString(), endTime: event.endTime.toISOString() }).expect(200);
+    expect(await history()).toEqual([]);
+
+    const newStart = hoursFromNow(8);
+    const change = { startTime: newStart.toISOString() };
+    const responses = await Promise.all([patch(change), patch(change)]);
+    expect(responses.map(response => response.status)).toContain(200);
+    for (const response of responses) expect([200, 409]).toContain(response.status);
+
+    const newEnd = hoursFromNow(24);
+    await patch({ endTime: newEnd.toISOString() }).expect(200);
+    expect(await history()).toEqual([
+      { version: 1, startTime: event.startTime, endTime: event.endTime },
+      { version: 2, startTime: newStart, endTime: event.endTime },
+    ]);
+    expect(await db.event.findUniqueOrThrow({
+      where: { id: event.id }, select: { startTime: true, endTime: true, scheduleVersion: true },
+    })).toEqual({ startTime: newStart, endTime: newEnd, scheduleVersion: 3 });
+  });
+
+  it('rolls back the event update if its schedule revision cannot be saved', async () => {
+    const event = await createEvent(hoursFromNow(12));
+    const { body: invitation } = await invite(event.id, guestEmail).expect(201);
+    await db.eventScheduleRevision.create({ data: {
+      eventId: event.id, version: 1, startTime: event.startTime, endTime: event.endTime,
+    } });
+
+    await request(app.getHttpServer()).patch(`/events/${event.id}`).set('Cookie', ownerCookie)
+      .send({ startTime: hoursFromNow(8).toISOString() }).expect(500);
+    expect(await db.event.findUniqueOrThrow({
+      where: { id: event.id }, select: { startTime: true, scheduleVersion: true },
+    })).toEqual({ startTime: event.startTime, scheduleVersion: 1 });
+    expect((await storedInvitation(event.id)).expiresAt.toISOString()).toBe(invitation.expiresAt);
   });
 
   it('pages through only this recipient’s visible invites when creation times tie', async () => {

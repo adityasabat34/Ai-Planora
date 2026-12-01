@@ -2,6 +2,7 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service.js';
 import { isPrismaError, PRISMA_ERROR_CODES } from '../database/prisma-errors.js';
 import { Prisma, type EventMember } from '../generated/prisma/client.js';
+import { formatEventSchedule } from './event-schedule.js';
 import type { CreateEventInput, EventSchedule, UpdateEventInput } from './events.types.js';
 import { EVENT_CLEANUP_BATCH_SIZE } from './events.constants.js';
 import { INITIAL_INVITATION_LIFETIME_MS } from '../invitations/invitation-expiry.js';
@@ -99,22 +100,36 @@ export class EventsRepository {
     const { startTime, endTime } = data;
     const startChanged = startTime !== undefined && startTime.getTime() !== expectedSchedule?.startTime.getTime();
     const endChanged = endTime !== undefined && endTime.getTime() !== expectedSchedule?.endTime.getTime();
+    const scheduleChanged = startChanged || endChanged;
     try {
       const updateEvent = this.prisma.event.update({
         // The version also catches a concurrent edit that moved the schedule back to the same times.
         where: { id, ownerId, deletedAt: null, ...expectedSchedule },
-        data: { ...data, ...((startChanged || endChanged) && { scheduleVersion: { increment: 1 } }) },
+        data: { ...data, ...(scheduleChanged && { scheduleVersion: { increment: 1 } }) },
         select: {
           id: true, ownerId: true, title: true, startTime: true, endTime: true,
           location: true, privateNote: true, createdAt: true, updatedAt: true,
         },
       });
-      if (!startChanged) return await updateEvent;
+      if (!scheduleChanged) return await updateEvent;
+      if (!expectedSchedule) throw new Error('The previous schedule is required for a time change');
+
+      const saveRevision = this.prisma.eventScheduleRevision.create({
+        data: {
+          eventId: id, version: expectedSchedule.scheduleVersion,
+          startTime: expectedSchedule.startTime, endTime: expectedSchedule.endTime,
+        },
+        select: { version: true },
+      });
+      if (!startChanged) {
+        const [event] = await this.prisma.$transaction([updateEvent, saveRevision]);
+        return event;
+      }
 
       // The event update locks the row first, exactly as invitation creation does.
       // Update all pending deadlines in one statement, preserving a deadline that already elapsed.
       const startInstant = startTime.toISOString();
-      const [event] = await this.prisma.$transaction([updateEvent, this.prisma.$executeRaw`
+      const [event] = await this.prisma.$transaction([updateEvent, saveRevision, this.prisma.$executeRaw`
         UPDATE "EventInvitation"
         SET "expiresAt" = CASE WHEN "expiresAt" <= statement_timestamp() THEN "expiresAt"
             ELSE LEAST("createdAt" + ${INITIAL_INVITATION_LIFETIME_MS} * INTERVAL '1 millisecond', ${startInstant}::timestamptz) END,
@@ -141,10 +156,28 @@ export class EventsRepository {
     return events.map(event => toVisibleEvent(event, viewerId));
   }
 
-  async findByIdForViewer(id: string, viewerId: string) {
+  findByIdForViewer(id: string, viewerId: string) {
     const { where, select } = visibleEventQuery(viewerId);
-    const event = await this.prisma.event.findUnique({ where: { id, ...where }, select });
-    return event && toVisibleEvent(event, viewerId);
+    // Keep access, the current schedule, and the confirmed revision on the same snapshot.
+    return this.prisma.$transaction(async tx => {
+      const event = await tx.event.findUnique({ where: { id, ...where }, select });
+      if (!event) return null;
+
+      const details = toVisibleEvent(event, viewerId);
+      const [membership] = event.members;
+      const revision = details.awaitingReconfirmation && membership
+        ? await tx.eventScheduleRevision.findUnique({
+          where: { eventId_version: { eventId: id, version: membership.confirmedScheduleVersion } },
+          select: { version: true, startTime: true, endTime: true },
+        })
+        : null;
+      return {
+        ...details,
+        previousSchedule: revision && formatEventSchedule({
+          startTime: revision.startTime, endTime: revision.endTime, scheduleVersion: revision.version,
+        }),
+      };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 
   withLockedMemberSchedule<T>(

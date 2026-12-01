@@ -28,13 +28,16 @@ describe('Event recycle bin', () => {
   const findMany = vi.fn<() => Promise<unknown[]>>();
   const update = vi.fn<() => Promise<unknown>>();
   const updateMany = vi.fn<() => Promise<{ count: number }>>();
+  const database = {
+    user: { findUnique: findUser }, event: { findUnique: findEvent, findMany, update, updateMany },
+  };
 
   beforeAll(async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(now);
     const module = await Test.createTestingModule({ imports: [EventsModule] })
       .overrideProvider(PrismaService).useValue({
-        user: { findUnique: findUser }, event: { findUnique: findEvent, findMany, update, updateMany },
+        ...database, $transaction: (work: (tx: typeof database) => Promise<unknown>) => work(database),
       })
       .overrideProvider(ConfigService).useValue(new ConfigService({
         JWT_ACCESS_SECRET: 'event-trash-secret-used-only-in-tests', NODE_ENV: 'test',
