@@ -8,6 +8,7 @@ import { InvitationsModule } from './invitations/invitations.module.js';
 import { ScheduleModule } from '@nestjs/schedule';
 import { BullModule } from '@nestjs/bullmq';
 import { ConfigModule, ConfigService } from '@nestjs/config';
+import { NotificationsModule } from './notifications/notifications.module.js';
 import { OutboxModule } from './outbox/outbox.module.js';
 import { createRedisQueueOptions } from './outbox/redis-queue.config.js';
 
@@ -23,6 +24,7 @@ import { createRedisQueueOptions } from './outbox/redis-queue.config.js';
     UsersModule,
     EventsModule,
     InvitationsModule,
+    NotificationsModule,
     OutboxModule,
   ],
   controllers: [AppController],

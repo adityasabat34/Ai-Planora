@@ -21,6 +21,7 @@ enum InvitationStatus {
 
 enum NotificationEventType {
   EVENT_RESCHEDULED
+  EVENT_INVITATION_CREATED
 }
 
 model User {

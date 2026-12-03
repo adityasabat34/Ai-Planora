@@ -10,8 +10,8 @@ export function createRedisQueueOptions(config: ConfigService) {
     connection: {
       host: config.get<string>('REDIS_HOST')?.trim() || '127.0.0.1',
       port,
+      // Publishing fails while Redis is offline. BullMQ configures retries for the worker's blocking connection.
       enableOfflineQueue: false,
-      maxRetriesPerRequest: 1,
     },
   };
 }
