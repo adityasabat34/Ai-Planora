@@ -5,17 +5,17 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import type { Queue } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../src/database/prisma.service.js';
-import { NotificationEventType, PrismaClient } from '../src/generated/prisma/client.js';
+import { NotificationEventType, PrismaClient, type Prisma } from '../src/generated/prisma/client.js';
 import { NotificationsProcessor } from '../src/notifications/notifications.processor.js';
-import { NOTIFICATION_QUEUE, type NotificationJobData } from '../src/outbox/outbox.constants.js';
+import { INVITATION_EMAIL_QUEUE, NOTIFICATION_QUEUE, type OutboxJobData } from '../src/outbox/outbox.constants.js';
 import { OutboxModule } from '../src/outbox/outbox.module.js';
 import { createRedisQueueOptions } from '../src/outbox/redis-queue.config.js';
 
 const testDatabaseUrl = process.env.PLANORA_TEST_DATABASE_URL;
 const testRedisPort = process.env.PLANORA_TEST_REDIS_PORT;
-const { EVENT_RESCHEDULED } = NotificationEventType;
+const { EVENT_INVITATION_CREATED, EVENT_RESCHEDULED } = NotificationEventType;
 
-describe.runIf(testDatabaseUrl && testRedisPort)('Reschedule notifications with Redis and PostgreSQL', () => {
+describe.runIf(testDatabaseUrl && testRedisPort)('In-app notifications with Redis and PostgreSQL', () => {
   const ownerId = randomUUID();
   const awaitingIds = [randomUUID(), randomUUID()].sort();
   const reconfirmedId = randomUUID();
@@ -25,7 +25,7 @@ describe.runIf(testDatabaseUrl && testRedisPort)('Reschedule notifications with 
   const outboxIds: string[] = [];
   let db: PrismaClient;
   let module: TestingModule;
-  let queue: Queue<NotificationJobData>;
+  let queue: Queue<OutboxJobData>;
 
   beforeAll(async () => {
     db = new PrismaClient({ adapter: new PrismaPg({ connectionString: testDatabaseUrl }) });
@@ -38,7 +38,9 @@ describe.runIf(testDatabaseUrl && testRedisPort)('Reschedule notifications with 
         ...createRedisQueueOptions(new ConfigService({ REDIS_HOST: '127.0.0.1', REDIS_PORT: testRedisPort })),
         prefix: `planora-test-${randomUUID()}`,
       }), OutboxModule],
-    }).overrideProvider(PrismaService).useValue(db).compile();
+    }).overrideProvider(PrismaService).useValue(db)
+      .overrideProvider(getQueueToken(INVITATION_EMAIL_QUEUE)).useValue({ add: vi.fn() })
+      .compile();
     await module.init();
     queue = module.get(getQueueToken(NOTIFICATION_QUEUE));
     await module.get(NotificationsProcessor).worker.waitUntilReady();
@@ -68,18 +70,45 @@ describe.runIf(testDatabaseUrl && testRedisPort)('Reschedule notifications with 
     } });
   }
 
-  async function enqueueReschedule(eventId: string, scheduleVersion: number) {
-    const { id } = await db.outboxEvent.create({ data: {
-      type: EVENT_RESCHEDULED, payload: { eventId, scheduleVersion },
-    } });
+  async function enqueueNotification(type: NotificationEventType, payload: Prisma.InputJsonObject, id: string = randomUUID()) {
+    await db.outboxEvent.create({ data: { id, type, payload } });
     outboxIds.push(id);
-    const job = await queue.add(EVENT_RESCHEDULED, { outboxEventId: id }, { jobId: id });
+    const job = await queue.add(type, { outboxEventId: id }, { jobId: id });
     return { id, job };
+  }
+
+  function enqueueReschedule(eventId: string, scheduleVersion: number) {
+    return enqueueNotification(EVENT_RESCHEDULED, { eventId, scheduleVersion });
   }
 
   function savedNotifications(outboxEventId: string) {
     return db.notification.findMany({ where: { outboxEventId }, orderBy: { recipientId: 'asc' } });
   }
+
+  it('saves one notification for a linked invitee and skips expired, answered, and unlinked invitations', async () => {
+    const event = await createEvent(1);
+    const invitations = await db.eventInvitation.createManyAndReturn({ data: [
+      { eventId: event.id, inviteeEmail: `${pendingId}@example.test`, inviteeUserId: pendingId, expiresAt: event.startTime },
+      { eventId: event.id, inviteeEmail: `${departedId}@example.test`, inviteeUserId: departedId, expiresAt: new Date(0) },
+      { eventId: event.id, inviteeEmail: `${reconfirmedId}@example.test`, inviteeUserId: reconfirmedId, expiresAt: event.startTime, status: 'ACCEPTED' },
+      { eventId: event.id, inviteeEmail: 'unlinked@example.test', inviteeUserId: null, expiresAt: event.startTime },
+    ], select: { id: true, inviteeUserId: true } });
+    expect(invitations).toHaveLength(4);
+
+    for (const invite of invitations) {
+      const { id, job } = await enqueueNotification(EVENT_INVITATION_CREATED, { invitationId: invite.id }, invite.id);
+      await vi.waitFor(async () => expect(await job.getState()).toBe('completed'));
+      if (invite.inviteeUserId === pendingId) {
+        const saved = await savedNotifications(id);
+        expect(saved).toMatchObject([{ recipientId: pendingId, eventId: event.id, type: EVENT_INVITATION_CREATED }]);
+        await job.retry('completed');
+        await vi.waitFor(async () => expect(await job.getState()).toBe('completed'));
+        expect(await savedNotifications(id)).toEqual(saved);
+      } else {
+        expect(await savedNotifications(id)).toEqual([]);
+      }
+    }
+  });
 
   it('notifies only attendees who still need to reply and preserves their notifications on replay', async () => {
     const event = await createEvent(3);

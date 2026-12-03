@@ -11,6 +11,7 @@ import { InvitationsService } from './invitations.service.js';
 export class InvitationsController {
   constructor(private readonly invitationsService: InvitationsService) {}
 
+  /** Records an invitation and schedules its email for background delivery. */
   @Post()
   @Header('Cache-Control', 'no-store')
   async create(

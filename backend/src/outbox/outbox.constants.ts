@@ -1,3 +1,4 @@
 export const NOTIFICATION_QUEUE = 'planora-notifications';
+export const INVITATION_EMAIL_QUEUE = 'planora-invitation-email';
 
-export type NotificationJobData = { outboxEventId: string };
+export type OutboxJobData = { outboxEventId: string };

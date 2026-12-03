@@ -1,17 +1,22 @@
 import type { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { InMemoryMailTransport, MailMessageError, MailTransport } from '@nestjs/mail';
+import { InMemoryMailTransport, MailError, MailTransport } from '@nestjs/mail';
 import { Test } from '@nestjs/testing';
 import { PrismaPg } from '@prisma/adapter-pg';
+import type { Job } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { EventsModule } from '../src/events/events.module.js';
-import { PrismaClient, type EventInvitation } from '../src/generated/prisma/client.js';
+import { NotificationEventType, PrismaClient, type EventInvitation } from '../src/generated/prisma/client.js';
+import { InvitationEmailProcessor } from '../src/invitations/invitation-email.processor.js';
 import { InvitationsModule } from '../src/invitations/invitations.module.js';
+import { NotificationsProcessor } from '../src/notifications/notifications.processor.js';
+import type { OutboxJobData } from '../src/outbox/outbox.constants.js';
 
 const testDatabaseUrl = process.env.PLANORA_TEST_DATABASE_URL;
+const { EVENT_INVITATION_CREATED, EVENT_INVITATION_RESPONDED } = NotificationEventType;
 
 describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
   const ownerId = randomUUID();
@@ -58,9 +63,31 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     return request(app.getHttpServer()).post(`/events/${eventId}/invitations`).set('Cookie', cookie).send({ email });
   }
 
+  function deliverInvitation(invitationId: string) {
+    const job = { name: EVENT_INVITATION_CREATED, data: { outboxEventId: invitationId } } as Job<OutboxJobData>;
+    return app.get(InvitationEmailProcessor).process(job);
+  }
+
   function respond(invitationId: string, status: 'ACCEPTED' | 'DECLINED', scheduleVersion = 1, cookie = guestCookie) {
     return request(app.getHttpServer()).put(`/invitations/${invitationId}/response`)
       .set('Cookie', cookie).send({ status, scheduleVersion });
+  }
+
+  async function verifyRsvpNotification(invitationId: string, eventId: string, response: 'accepted' | 'declined') {
+    const rows = await db.outboxEvent.findMany({
+      where: { type: EVENT_INVITATION_RESPONDED, payload: { path: ['invitationId'], equals: invitationId } },
+      select: { id: true },
+    });
+    expect(rows).toHaveLength(1);
+    const outboxEventId = rows[0]!.id;
+    const job = { name: EVENT_INVITATION_RESPONDED, data: { outboxEventId } } as Job<OutboxJobData>;
+    const worker = app.get(NotificationsProcessor);
+    await worker.process(job);
+    await worker.process(job);
+    expect(await db.notification.findMany({ where: { outboxEventId } })).toMatchObject([{
+      recipientId: ownerId, eventId, type: EVENT_INVITATION_RESPONDED,
+      title: `Invitation ${response}`, body: `Invitation test user ${response} your invitation to “Test event”.`,
+    }]);
   }
 
   function moveStart(eventId: string, startTime: Date) {
@@ -70,7 +97,7 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
 
   beforeAll(async () => {
     db = new PrismaClient({ adapter: new PrismaPg({ connectionString: testDatabaseUrl, options: '-c timezone=Asia/Kolkata' }) });
-    const module = await Test.createTestingModule({ imports: [EventsModule, InvitationsModule] })
+    const module = await Test.createTestingModule({ imports: [EventsModule, InvitationsModule], providers: [NotificationsProcessor] })
       .overrideProvider(PrismaService).useValue(db)
       .overrideProvider(MailTransport).useValue(mailbox)
       .overrideProvider(ConfigService).useValue(new ConfigService({
@@ -90,6 +117,14 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
 
   afterAll(async () => {
     try {
+      const invitations = await db?.eventInvitation.findMany({ where: { event: { ownerId: { in: testUserIds } } }, select: { id: true } });
+      const invitationIds = invitations?.map(({ id }) => id) ?? [];
+      if (invitationIds.length) {
+        await db?.outboxEvent.deleteMany({ where: { OR: [
+          { type: EVENT_INVITATION_CREATED, id: { in: invitationIds } },
+          { type: EVENT_INVITATION_RESPONDED, OR: invitationIds.map(id => ({ payload: { path: ['invitationId'], equals: id } })) },
+        ] } });
+      }
       await db?.user.deleteMany({ where: { email: { in: [signupEmail, googleSignupEmail] } } });
       await db?.user.deleteMany({ where: { id: { in: testUserIds } } });
     } finally {
@@ -132,9 +167,15 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     const responses = await Promise.all([invite(event.id, guestEmail), invite(event.id, ` ${guestEmail.toUpperCase()} `)]);
     expect(responses.map(response => response.status).sort((a, b) => a - b)).toEqual([200, 201]);
     expect(responses[0]!.body).toEqual(responses[1]!.body);
-    expect(mailbox.filter({ to: guestEmail })).toHaveLength(1);
     const stored = await storedInvitation(event.id);
     expect(stored).toMatchObject({ id: responses[0]!.body.id, inviteeEmail: guestEmail, inviteeUserId: guestId, status: 'PENDING' });
+    expect(await db.outboxEvent.findUnique({ where: { id: stored.id } })).toMatchObject({
+      type: EVENT_INVITATION_CREATED, payload: { invitationId: stored.id }, publishedAt: null,
+    });
+    expect(mailbox.filter({ to: guestEmail })).toHaveLength(0);
+    await deliverInvitation(stored.id);
+    await deliverInvitation(stored.id);
+    expect(mailbox.filter({ to: guestEmail })).toHaveLength(1);
     expect(stored.expiresAt.getTime() - stored.createdAt.getTime()).toBe(24 * 60 * 60 * 1000);
     expect(stored.createdAt.toISOString()).toBe(responses[0]!.body.createdAt);
     expect(await db.eventMember.count({ where: { eventId: event.id } })).toBe(0);
@@ -180,6 +221,7 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
       .set('Cookie', ownerCookie).expect(200);
     expect(read.body).toMatchObject(first.body);
     await respond(invitation.id, 'DECLINED').expect(409);
+    await verifyRsvpNotification(invitation.id, event.id, 'accepted');
   });
 
   it('declines without joining and rejects responses to expired or deleted events', async () => {
@@ -191,6 +233,7 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     expect(replay.body).toEqual(declined.body);
     await respond(invitation.id, 'ACCEPTED').expect(409);
     expect(await db.eventMember.count({ where: { eventId: event.id } })).toBe(0);
+    await verifyRsvpNotification(invitation.id, event.id, 'declined');
 
     const pastEvent = await createEvent();
     const { body: pending } = await invite(pastEvent.id, guestEmail).expect(201);
@@ -455,6 +498,7 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     const calendar = await request(app.getHttpServer()).get(`/events/${earlyEvent.id}`).set('Cookie', ownerCookie).expect(200);
     const live = await invite(liveEvent.id, signupEmail).expect(201);
     await invite(liveEvent.id, signupEmail).expect(200);
+    await deliverInvitation(live.body.id);
     expect(mailbox.filter({ to: signupEmail })).toHaveLength(1);
     expect(mailbox.assertSent({ to: signupEmail }).link().href).toBe(frontendInvitationUrl);
     const early = await invite(earlyEvent.id, signupEmail).expect(201);
@@ -520,17 +564,19 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     const inbox = await google.get('/invitations').expect(200);
     expect(inbox.body.items).toEqual([expect.objectContaining({ id: issued.body.id, status: 'PENDING' })]);
     expect((await storedInvitation(event.id)).inviteeUserId).toBe(registration.body.id);
+    await deliverInvitation(issued.body.id);
     expect(mailbox.assertSent({ to: googleSignupEmail }).link().href).toBe(frontendInvitationUrl);
   });
 
   it('retries a failed delivery with the original invitation and sends one registration email', async () => {
     const event = await createEvent();
-    mailbox.failNext(new MailMessageError('to', 'Test mail delivery failed'));
-    await invite(event.id, guestEmail).expect(503);
+    mailbox.failNext(new MailError('Test temporary mail failure', { permanent: false }));
+    await invite(event.id, guestEmail).expect(201);
     const saved = await storedInvitation(event.id);
+    await expect(deliverInvitation(saved.id)).rejects.toThrow('Invitation email delivery failed');
     const responses = await Promise.all([invite(event.id, guestEmail).expect(200), invite(event.id, guestEmail).expect(200)]);
     for (const response of responses) expect(response.body.id).toBe(saved.id);
-    await invite(event.id, guestEmail).expect(200);
+    await deliverInvitation(saved.id);
     expect(mailbox.filter({ to: guestEmail })).toHaveLength(1);
     expect(mailbox.assertSent({ to: guestEmail }).link().href).toBe(frontendInvitationUrl);
   });

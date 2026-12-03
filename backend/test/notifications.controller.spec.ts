@@ -18,9 +18,13 @@ describe('GET /notifications', () => {
     body: 'Please confirm whether you can still attend.', createdAt: new Date('2026-12-02T09:00:00Z'), readAt: null,
   };
   const next = {
-    ...notification, id: '051998d9-05b7-478d-a52d-eccb6fe0c2bb', eventId: null,
+    ...notification, id: '051998d9-05b7-478d-a52d-eccb6fe0c2bb',
+    type: 'EVENT_INVITATION_CREATED', title: 'New event invitation', body: 'You were invited to “Weekend Plan”.',
     readAt: new Date('2026-12-02T10:00:00Z'),
   };
+  const rescheduleRow = { ...notification, outboxEventId: '0af96ec3-7927-490d-9769-0f91e624a4ac' };
+  const invitationId = '5d580fed-5721-4ccf-b935-ec9ecad383e4';
+  const invitationRow = { ...next, outboxEventId: invitationId };
   const findUser = vi.fn();
   const findNotifications = vi.fn();
   let app: INestApplication<Server>;
@@ -41,7 +45,7 @@ describe('GET /notifications', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     findUser.mockResolvedValue(recipient);
-    findNotifications.mockResolvedValue([notification]);
+    findNotifications.mockResolvedValue([rescheduleRow]);
   });
 
   afterAll(async () => {
@@ -79,18 +83,23 @@ describe('GET /notifications', () => {
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       cursor: undefined,
       take: 21,
-      select: { id: true, type: true, eventId: true, title: true, body: true, createdAt: true, readAt: true },
+      select: { id: true, type: true, eventId: true, title: true, body: true, createdAt: true, readAt: true, outboxEventId: true },
     });
   });
 
-  it('continues across tied creation times and ends at a full final page', async () => {
-    findNotifications.mockResolvedValue([notification, next]);
+  it('pages across tied creation times and returns the exact invitation link', async () => {
+    findNotifications.mockResolvedValue([rescheduleRow, invitationRow]);
     expect(await getFeed('?limit=1')).toMatchObject({
       status: 200, body: { items: [{ id: notification.id }], nextCursor: notification.id },
     });
 
-    expect(await getFeed(`?limit=1&cursor=${notification.id}`)).toMatchObject({
-      status: 200, body: { items: [{ id: next.id, eventId: null, readAt: next.readAt.toISOString() }], nextCursor: null },
+    expect(await getFeed(`?limit=1&cursor=${notification.id}`)).toEqual({
+      status: 200,
+      cacheControl: 'no-store',
+      body: {
+        items: [{ ...next, createdAt: next.createdAt.toISOString(), readAt: next.readAt.toISOString(), invitationId }],
+        nextCursor: null,
+      },
     });
     expect(findNotifications).toHaveBeenLastCalledWith(expect.objectContaining({
       where: { recipientId: recipient.id }, cursor: { id: notification.id }, take: 3,

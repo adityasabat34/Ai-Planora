@@ -28,13 +28,15 @@ describe('Event invitations', () => {
   const insert = vi.fn();
   const findOne = vi.fn();
   const findMany = vi.fn();
-  const updateMany = vi.fn();
+  const recordOutbox = vi.fn();
+  const recordResponseOutbox = vi.fn();
   const updateResponse = vi.fn();
   const createMember = vi.fn();
   const tx = {
     $queryRaw: query, $executeRaw: vi.fn(),
-    eventInvitation: { findUnique: findExisting, findUniqueOrThrow, findFirst: findOne, findMany, create: insert, updateMany, update: updateResponse },
+    eventInvitation: { findUnique: findExisting, findUniqueOrThrow, findFirst: findOne, findMany, create: insert, update: updateResponse },
     eventMember: { create: createMember },
+    outboxEvent: { upsert: recordOutbox, create: recordResponseOutbox },
   };
   const transaction = vi.fn<(
     work: (client: typeof tx) => Promise<unknown>, options?: { isolationLevel: Prisma.TransactionIsolationLevel },
@@ -66,7 +68,6 @@ describe('Event invitations', () => {
     findExisting.mockResolvedValue(null);
     insert.mockResolvedValue(invitation);
     findOne.mockResolvedValue(invitation);
-    updateMany.mockResolvedValue({ count: 0 });
   });
 
   afterAll(async () => {
@@ -86,7 +87,11 @@ describe('Event invitations', () => {
       select: selected,
     });
     expect(findExisting).toHaveBeenCalledExactlyOnceWith({
-      where: { eventId_inviteeEmail: { eventId, inviteeEmail: invitation.inviteeEmail } }, select: selected,
+      where: { eventId_inviteeEmail: { eventId, inviteeEmail: invitation.inviteeEmail } }, select: { ...selected, emailRetryAt: true },
+    });
+    expect(recordOutbox).toHaveBeenCalledExactlyOnceWith({
+      where: { id: invitation.id }, update: {}, select: { id: true },
+      create: { id: invitation.id, type: 'EVENT_INVITATION_CREATED', payload: { invitationId: invitation.id } },
     });
     expect(response.headers.location).toBe(resource);
     expect(response.headers['cache-control']).toBe('no-store');
@@ -327,6 +332,9 @@ describe('Event invitations', () => {
         where: { id: invitation.id }, data: { status, respondedAt: now },
         select: { id: true, status: true, respondedAt: true },
       });
+      expect(recordResponseOutbox).toHaveBeenCalledExactlyOnceWith({
+        data: { type: 'EVENT_INVITATION_RESPONDED', payload: { invitationId: invitation.id } }, select: { id: true },
+      });
       if (status === InvitationStatus.ACCEPTED) {
         expect(createMember).toHaveBeenCalledExactlyOnceWith({
           data: { eventId, userId: inviteeId, joinedAt: now, confirmedScheduleVersion: schedule.scheduleVersion },
@@ -348,6 +356,7 @@ describe('Event invitations', () => {
       });
       expect(updateResponse).not.toHaveBeenCalled();
       expect(createMember).not.toHaveBeenCalled();
+      expect(recordResponseOutbox).not.toHaveBeenCalled();
     });
 
     it('returns a completed response again after the deadline and rejects the opposite response', async () => {
@@ -358,6 +367,7 @@ describe('Event invitations', () => {
       await respond({ ...accept, status: 'DECLINED' }).expect(409);
       expect(updateResponse).not.toHaveBeenCalled();
       expect(createMember).not.toHaveBeenCalled();
+      expect(recordResponseOutbox).not.toHaveBeenCalled();
     });
 
     it('rejects a pending invitation at the exact deadline', async () => {

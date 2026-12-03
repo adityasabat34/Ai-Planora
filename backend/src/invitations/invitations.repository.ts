@@ -3,7 +3,7 @@ import type { ScheduleResponseStatus } from '../common/dto/schedule-response.dto
 import { lockInvitationEmail } from '../database/lock-invitation-email.js';
 import { PrismaService } from '../database/prisma.service.js';
 import type { EventSchedule } from '../events/events.types.js';
-import { Prisma, type EventInvitation, type EventMember } from '../generated/prisma/client.js';
+import { InvitationStatus, NotificationEventType, Prisma, type EventInvitation, type EventMember } from '../generated/prisma/client.js';
 
 const inboxInvitationSelect = {
   id: true, status: true, createdAt: true, expiresAt: true,
@@ -22,7 +22,7 @@ type RespondableInvitation = Pick<EventInvitation, 'id' | 'eventId' | 'status' |
 
 // The PostgreSQL adapter binds JavaScript dates as UTC wall times without an offset.
 const invitationTimeZone = Prisma.sql`SET LOCAL TIME ZONE 'UTC'`;
-const EMAIL_RETRY_DELAY_MS = 5 * 60 * 1000;
+const EMAIL_ATTEMPT_LEASE_MS = 5 * 60 * 1000;
 
 @Injectable()
 export class InvitationsRepository {
@@ -48,7 +48,7 @@ export class InvitationsRepository {
   findByEventAndEmail(tx: Prisma.TransactionClient, eventId: string, email: string) {
     return tx.eventInvitation.findUnique({
       where: { eventId_inviteeEmail: { eventId, inviteeEmail: email } },
-      select: organizerInvitationSelect,
+      select: { ...organizerInvitationSelect, emailRetryAt: true },
     });
   }
 
@@ -64,15 +64,36 @@ export class InvitationsRepository {
     return tx.eventInvitation.create({ data: { ...data, emailRetryAt: data.createdAt }, select: organizerInvitationSelect });
   }
 
-  async reserveEmailAttempt(tx: Prisma.TransactionClient, id: string) {
-    const now = new Date();
-    const reservedUntil = new Date(now.getTime() + EMAIL_RETRY_DELAY_MS);
-    // A retry can take over if a sender exits between the database commit and mail delivery.
-    const { count } = await tx.eventInvitation.updateMany({
-      where: { id, emailRetryAt: { lte: now } },
-      data: { emailRetryAt: reservedUntil },
+  recordInvitationCreated(tx: Prisma.TransactionClient, invitationId: string) {
+    // The invitation ID deduplicates repeat POSTs and gives the notification feed a stable link.
+    return tx.outboxEvent.upsert({
+      where: { id: invitationId },
+      update: {},
+      create: { id: invitationId, type: NotificationEventType.EVENT_INVITATION_CREATED, payload: { invitationId } },
+      select: { id: true },
     });
-    return count ? reservedUntil : undefined;
+  }
+
+  claimEmailAttempt(id: string) {
+    // Keep the timestamp comparisons and write in UTC for the PostgreSQL adapter.
+    return this.prisma.$transaction(async tx => {
+      await tx.$executeRaw(invitationTimeZone);
+      const now = new Date();
+      const reservedUntil = new Date(now.getTime() + EMAIL_ATTEMPT_LEASE_MS);
+      const eligible = { id, status: InvitationStatus.PENDING, expiresAt: { gt: now }, event: { deletedAt: null } };
+      const [claimed] = await tx.eventInvitation.updateManyAndReturn({
+        where: { ...eligible, emailRetryAt: { lte: now } },
+        data: { emailRetryAt: reservedUntil },
+        select: { inviteeEmail: true },
+      });
+      if (claimed) return { inviteeEmail: claimed.inviteeEmail, reservedUntil };
+
+      const waiting = await tx.eventInvitation.findUnique({
+        where: { ...eligible, emailRetryAt: { not: null } },
+        select: { emailRetryAt: true },
+      });
+      return waiting?.emailRetryAt ? { retryAt: waiting.emailRetryAt } : null;
+    });
   }
 
   finishEmailAttempt(id: string, reservedUntil: Date, retryAt: Date | null) {
@@ -149,6 +170,13 @@ export class InvitationsRepository {
 
   recordResponse(tx: Prisma.TransactionClient, id: string, status: ScheduleResponseStatus, respondedAt: Date) {
     return tx.eventInvitation.update({ where: { id }, data: { status, respondedAt }, select: responseSelect });
+  }
+
+  recordInvitationResponseEvent(tx: Prisma.TransactionClient, invitationId: string) {
+    return tx.outboxEvent.create({
+      data: { type: NotificationEventType.EVENT_INVITATION_RESPONDED, payload: { invitationId } },
+      select: { id: true },
+    });
   }
 
   addMember(tx: Prisma.TransactionClient, data: Pick<EventMember, 'eventId' | 'userId' | 'joinedAt' | 'confirmedScheduleVersion'>) {

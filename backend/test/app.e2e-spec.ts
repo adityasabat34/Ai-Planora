@@ -5,7 +5,9 @@ import request from 'supertest';
 import { App } from 'supertest/types.js';
 import { AppModule } from './../src/app.module.js';
 import { SchedulerRegistry } from '@nestjs/schedule';
-import { NOTIFICATION_QUEUE } from '../src/outbox/outbox.constants.js';
+import { PrismaService } from '../src/database/prisma.service.js';
+import { InvitationEmailProcessor } from '../src/invitations/invitation-email.processor.js';
+import { INVITATION_EMAIL_QUEUE, NOTIFICATION_QUEUE } from '../src/outbox/outbox.constants.js';
 
 describe('AppController (e2e)', () => {
   let app: INestApplication<App>;
@@ -16,7 +18,14 @@ describe('AppController (e2e)', () => {
     })
       .overrideProvider(BullRegistrar)
       .useValue({})
+      .overrideProvider(PrismaService)
+      .useValue({
+        outboxEvent: { findMany: vi.fn().mockResolvedValue([]) },
+        event: { findMany: vi.fn().mockResolvedValue([]) },
+      })
       .overrideProvider(getQueueToken(NOTIFICATION_QUEUE))
+      .useValue({ add: vi.fn() })
+      .overrideProvider(getQueueToken(INVITATION_EMAIL_QUEUE))
       .useValue({ add: vi.fn() })
       .compile();
 
@@ -34,6 +43,10 @@ describe('AppController (e2e)', () => {
   it('registers the event cleanup and outbox dispatch jobs', () => {
     const jobs = app.get(SchedulerRegistry).getCronJobs();
     expect([...jobs.keys()].sort()).toEqual(['expired-event-cleanup', 'outbox-dispatch']);
+  });
+
+  it('wires the invitation email worker into the application', () => {
+    expect(app.get(InvitationEmailProcessor)).toBeInstanceOf(InvitationEmailProcessor);
   });
 
   afterEach(async () => {

@@ -5,7 +5,6 @@ import type { ScheduleResponseDto } from '../common/dto/schedule-response.dto.js
 import { eventScheduleChanged, formatEventSchedule } from '../events/event-schedule.js';
 import { InvitationStatus, type EventInvitation } from '../generated/prisma/client.js';
 import { getPendingInvitationExpiry } from './invitation-expiry.js';
-import { InvitationMailService } from './invitation-mail.service.js';
 import { InvitationsRepository } from './invitations.repository.js';
 
 function withCurrentStatus<T extends Pick<EventInvitation, 'status' | 'expiresAt'>>(invitation: T, nowMs = Date.now()) {
@@ -17,35 +16,35 @@ function withCurrentStatus<T extends Pick<EventInvitation, 'status' | 'expiresAt
 
 @Injectable()
 export class InvitationsService {
-  constructor(
-    private readonly invitationsRepository: InvitationsRepository,
-    private readonly invitationMail: InvitationMailService,
-  ) {}
+  constructor(private readonly invitationsRepository: InvitationsRepository) {}
 
-  async create(ownerId: string, eventId: string, email: string) {
-    const { created, invitation, reservedUntil } = await this.invitationsRepository.withLockedEvent(ownerId, eventId, async (tx, event) => {
+  create(ownerId: string, eventId: string, email: string) {
+    return this.invitationsRepository.withLockedEvent(ownerId, eventId, async (tx, event) => {
       if (!event) throw new NotFoundException('Event not found');
       if (email === event.ownerEmail) throw new BadRequestException('You already organize this event');
 
       // A repeated send returns the original invitation with its current status and deadline.
       const existing = await this.invitationsRepository.findByEventAndEmail(tx, eventId, email);
-      let invitation = existing && withCurrentStatus(existing);
-      if (!invitation) {
-        // A new invite expires 24 hours from now or at the event start, whichever comes first.
-        const inviteeUserId = await this.invitationsRepository.lockRecipientIdByEmail(tx, email);
-        const now = new Date();
-        const { expiresAt, status } = getPendingInvitationExpiry({
-          issuedAt: now, startTime: event.startTime, previousExpiresAt: null, now,
-        });
-        if (status === InvitationStatus.EXPIRED) throw new ConflictException('The event has already started');
-        invitation = await this.invitationsRepository.insert(tx, { eventId, inviteeEmail: email, inviteeUserId, createdAt: now, expiresAt });
+      if (existing) {
+        const { emailRetryAt, ...savedInvitation } = existing;
+        const invitation = withCurrentStatus(savedInvitation);
+        if (invitation.status === InvitationStatus.PENDING && emailRetryAt) {
+          // A repeated POST also moves a pending legacy email into the outbox.
+          await this.invitationsRepository.recordInvitationCreated(tx, invitation.id);
+        }
+        return { created: false, invitation };
       }
-      const reservedUntil = invitation.status === InvitationStatus.PENDING
-        ? await this.invitationsRepository.reserveEmailAttempt(tx, invitation.id) : undefined;
-      return { created: !existing, invitation, reservedUntil };
+
+      const inviteeUserId = await this.invitationsRepository.lockRecipientIdByEmail(tx, email);
+      const now = new Date();
+      const { expiresAt, status } = getPendingInvitationExpiry({
+        issuedAt: now, startTime: event.startTime, previousExpiresAt: null, now,
+      });
+      if (status === InvitationStatus.EXPIRED) throw new ConflictException('The event has already started');
+      const invitation = await this.invitationsRepository.insert(tx, { eventId, inviteeEmail: email, inviteeUserId, createdAt: now, expiresAt });
+      await this.invitationsRepository.recordInvitationCreated(tx, invitation.id);
+      return { created: true, invitation };
     });
-    if (reservedUntil) await this.invitationMail.deliver(invitation.id, email, reservedUntil);
-    return { created, invitation };
   }
 
   async findForOrganizer(ownerId: string, eventId: string, invitationId: string) {
@@ -84,6 +83,7 @@ export class InvitationsService {
           confirmedScheduleVersion: invitation.event.scheduleVersion,
         });
       }
+      await this.invitationsRepository.recordInvitationResponseEvent(tx, invitation.id);
       return response;
     });
   }
