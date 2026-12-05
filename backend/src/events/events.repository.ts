@@ -2,6 +2,7 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service.js';
 import { isPrismaError, PRISMA_ERROR_CODES } from '../database/prisma-errors.js';
 import { NotificationEventType, Prisma, type EventMember } from '../generated/prisma/client.js';
+import { visibleEventWhere } from './event-access.js';
 import { formatEventSchedule } from './event-schedule.js';
 import type { CreateEventInput, EventSchedule, UpdateEventInput } from './events.types.js';
 import { EVENT_CLEANUP_BATCH_SIZE } from './events.constants.js';
@@ -9,10 +10,7 @@ import { INITIAL_INVITATION_LIFETIME_MS } from '../invitations/invitation-expiry
 
 function visibleEventQuery(viewerId: string) {
   return {
-    where: {
-      OR: [{ ownerId: viewerId }, { members: { some: { userId: viewerId } } }],
-      deletedAt: null,
-    },
+    where: visibleEventWhere(viewerId),
     select: {
       id: true, ownerId: true, title: true, startTime: true, endTime: true,
       location: true, privateNote: true, createdAt: true, updatedAt: true, scheduleVersion: true,
@@ -128,15 +126,27 @@ export class EventsRepository {
         },
         select: { id: true },
       });
+      const recordAlertReschedule = this.prisma.outboxEvent.create({
+        data: {
+          type: NotificationEventType.EVENT_ALERT_DUE,
+          payload: { eventId: id, scheduleVersion: expectedSchedule.scheduleVersion + 1 },
+        },
+        select: { id: true },
+      });
       if (!startChanged) {
-        const [event] = await this.prisma.$transaction([updateEvent, recordReschedule, saveRevision]);
+        // An end-only edit changes the schedule version but leaves the alert time as it was.
+        const carryAlertDeliveries = this.prisma.eventAlert.updateMany({
+          where: { eventId: id, lastDeliveredScheduleVersion: expectedSchedule.scheduleVersion },
+          data: { lastDeliveredScheduleVersion: expectedSchedule.scheduleVersion + 1 },
+        });
+        const [event] = await this.prisma.$transaction([updateEvent, recordReschedule, recordAlertReschedule, saveRevision, carryAlertDeliveries]);
         return event;
       }
 
       // The event update locks the row first, exactly as invitation creation does.
       // Update all pending deadlines in one statement, preserving a deadline that already elapsed.
       const startInstant = startTime.toISOString();
-      const [event] = await this.prisma.$transaction([updateEvent, recordReschedule, saveRevision, this.prisma.$executeRaw`
+      const [event] = await this.prisma.$transaction([updateEvent, recordReschedule, recordAlertReschedule, saveRevision, this.prisma.$executeRaw`
         UPDATE "EventInvitation"
         SET "expiresAt" = CASE WHEN "expiresAt" <= statement_timestamp() THEN "expiresAt"
             ELSE LEAST("createdAt" + ${INITIAL_INVITATION_LIFETIME_MS} * INTERVAL '1 millisecond', ${startInstant}::timestamptz) END,

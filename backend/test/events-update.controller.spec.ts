@@ -28,6 +28,7 @@ describe('PATCH /events/:id', () => {
   const createRevision = vi.fn<(args: Prisma.EventScheduleRevisionCreateArgs) => Promise<unknown>>();
   const createOutboxEvent = vi.fn<(args: Prisma.OutboxEventCreateArgs) => Promise<unknown>>();
   const updateDeadlines = vi.fn<() => Promise<number>>();
+  const carryAlertDeliveries = vi.fn();
 
   function recordNotFound() {
     return new Prisma.PrismaClientKnownRequestError('No matching event', { code: 'P2025', clientVersion: '7.10.1' });
@@ -39,6 +40,7 @@ describe('PATCH /events/:id', () => {
         user: { findUnique: findUser }, event: { findUnique: findEvent, update },
         eventScheduleRevision: { create: createRevision },
         outboxEvent: { create: createOutboxEvent },
+        eventAlert: { updateMany: carryAlertDeliveries },
         $executeRaw: updateDeadlines, $transaction: (operations: Promise<unknown>[]) => Promise.all(operations),
       })
       .overrideProvider(ConfigService).useValue(new ConfigService({
@@ -108,11 +110,17 @@ describe('PATCH /events/:id', () => {
       data: { eventId: event.id, version: event.scheduleVersion, startTime: event.startTime, endTime: event.endTime },
       select: { version: true },
     });
-    expect(createOutboxEvent).toHaveBeenCalledExactlyOnceWith({
+    expect(createOutboxEvent).toHaveBeenCalledTimes(2);
+    expect(createOutboxEvent).toHaveBeenNthCalledWith(1, {
       data: { type: 'EVENT_RESCHEDULED', payload: { eventId: event.id, scheduleVersion: event.scheduleVersion + 1 } },
       select: { id: true },
     });
+    expect(createOutboxEvent).toHaveBeenNthCalledWith(2, {
+      data: { type: 'EVENT_ALERT_DUE', payload: { eventId: event.id, scheduleVersion: event.scheduleVersion + 1 } },
+      select: { id: true },
+    });
     expect(updateDeadlines).toHaveBeenCalledOnce();
+    expect(carryAlertDeliveries).not.toHaveBeenCalled();
   });
 
   it('increments the version once when moving both timestamps', async () => {
@@ -123,7 +131,7 @@ describe('PATCH /events/:id', () => {
       scheduleVersion: { increment: 1 },
     });
     expect(createRevision).toHaveBeenCalledOnce();
-    expect(createOutboxEvent).toHaveBeenCalledOnce();
+    expect(createOutboxEvent).toHaveBeenCalledTimes(2);
   });
 
   it('increments the version on an end-only change and preserves invitation deadlines', async () => {
@@ -133,8 +141,12 @@ describe('PATCH /events/:id', () => {
       endTime: new Date('2026-12-01T11:00:00Z'), scheduleVersion: { increment: 1 },
     });
     expect(createRevision).toHaveBeenCalledOnce();
-    expect(createOutboxEvent).toHaveBeenCalledOnce();
+    expect(createOutboxEvent).toHaveBeenCalledTimes(2);
     expect(updateDeadlines).not.toHaveBeenCalled();
+    expect(carryAlertDeliveries).toHaveBeenCalledExactlyOnceWith({
+      where: { eventId: event.id, lastDeliveredScheduleVersion: event.scheduleVersion },
+      data: { lastDeliveredScheduleVersion: event.scheduleVersion + 1 },
+    });
   });
 
   it('preserves the version when the same instants are sent with another UTC offset', async () => {

@@ -23,6 +23,8 @@ enum NotificationEventType {
   EVENT_RESCHEDULED
   EVENT_INVITATION_CREATED
   EVENT_INVITATION_RESPONDED
+  EVENT_ALERT_DUE
+  REMINDER_DUE
 }
 
 model User {
@@ -39,6 +41,8 @@ model User {
   events              Event[]
   receivedInvitations EventInvitation[]
   eventMemberships    EventMember[]
+  eventAlerts         EventAlert[]
+  reminders           Reminder[]
   notifications       Notification[]
 }
 
@@ -61,6 +65,7 @@ model Event {
   invitations       EventInvitation[]
   members           EventMember[]
   scheduleRevisions EventScheduleRevision[]
+  alerts            EventAlert[]
   notifications     Notification[]
 
   @@index([ownerId, startTime])
@@ -113,6 +118,38 @@ model EventMember {
 
   @@id([eventId, userId])
   @@index([userId, eventId])
+}
+
+model EventAlert {
+  id            String @id @default(uuid()) @db.Uuid
+  eventId       String @db.Uuid
+  userId        String @db.Uuid
+  offsetMinutes Int
+  /// Incremented when the offset changes so queued jobs can identify stale settings.
+  revision      Int    @default(1)
+  /// Cleared when the offset changes. A delivery records the event schedule version it used.
+  lastDeliveredScheduleVersion Int?
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, userId])
+  @@index([userId])
+}
+
+model Reminder {
+  id          String    @id @default(uuid()) @db.Uuid
+  userId      String    @db.Uuid
+  message     String
+  dueAt       DateTime  @db.Timestamptz
+  /// Incremented when the due time changes so earlier delivery jobs can skip this reminder.
+  revision    Int       @default(1)
+  /// Null while the current revision is pending delivery.
+  deliveredAt DateTime? @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, dueAt, id])
 }
 
 model OutboxEvent {

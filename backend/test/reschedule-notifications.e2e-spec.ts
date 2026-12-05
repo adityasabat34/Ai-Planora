@@ -5,9 +5,10 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import type { Queue } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../src/database/prisma.service.js';
+import { EventAlertsProcessor } from '../src/events/event-alerts/event-alerts.processor.js';
 import { NotificationEventType, PrismaClient, type Prisma } from '../src/generated/prisma/client.js';
 import { NotificationsProcessor } from '../src/notifications/notifications.processor.js';
-import { INVITATION_EMAIL_QUEUE, NOTIFICATION_QUEUE, type OutboxJobData } from '../src/outbox/outbox.constants.js';
+import { EVENT_ALERT_QUEUE, INVITATION_EMAIL_QUEUE, NOTIFICATION_QUEUE, type OutboxJobData } from '../src/outbox/outbox.constants.js';
 import { OutboxModule } from '../src/outbox/outbox.module.js';
 import { createRedisQueueOptions } from '../src/outbox/redis-queue.config.js';
 
@@ -40,6 +41,8 @@ describe.runIf(testDatabaseUrl && testRedisPort)('In-app notifications with Redi
       }), OutboxModule],
     }).overrideProvider(PrismaService).useValue(db)
       .overrideProvider(getQueueToken(INVITATION_EMAIL_QUEUE)).useValue({ add: vi.fn() })
+      .overrideProvider(getQueueToken(EVENT_ALERT_QUEUE)).useValue({ add: vi.fn() })
+      .overrideProvider(EventAlertsProcessor).useValue({})
       .compile();
     await module.init();
     queue = module.get(getQueueToken(NOTIFICATION_QUEUE));

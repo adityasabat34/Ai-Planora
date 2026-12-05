@@ -6,8 +6,9 @@ import { App } from 'supertest/types.js';
 import { AppModule } from './../src/app.module.js';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { PrismaService } from '../src/database/prisma.service.js';
+import { EventAlertsProcessor } from '../src/events/event-alerts/event-alerts.processor.js';
 import { InvitationEmailProcessor } from '../src/invitations/invitation-email.processor.js';
-import { INVITATION_EMAIL_QUEUE, NOTIFICATION_QUEUE } from '../src/outbox/outbox.constants.js';
+import { EVENT_ALERT_QUEUE, INVITATION_EMAIL_QUEUE, NOTIFICATION_QUEUE } from '../src/outbox/outbox.constants.js';
 
 describe('AppController (e2e)', () => {
   let app: INestApplication<App>;
@@ -27,6 +28,8 @@ describe('AppController (e2e)', () => {
       .useValue({ add: vi.fn() })
       .overrideProvider(getQueueToken(INVITATION_EMAIL_QUEUE))
       .useValue({ add: vi.fn() })
+      .overrideProvider(getQueueToken(EVENT_ALERT_QUEUE))
+      .useValue({ add: vi.fn(), addBulk: vi.fn() })
       .compile();
 
     app = moduleFixture.createNestApplication();
@@ -47,6 +50,10 @@ describe('AppController (e2e)', () => {
 
   it('wires the invitation email worker into the application', () => {
     expect(app.get(InvitationEmailProcessor)).toBeInstanceOf(InvitationEmailProcessor);
+  });
+
+  it('wires the event alert worker into the application', () => {
+    expect(app.get(EventAlertsProcessor)).toBeInstanceOf(EventAlertsProcessor);
   });
 
   afterEach(async () => {

@@ -2,7 +2,7 @@ import { getQueueToken } from '@nestjs/bullmq';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { OutboxDispatcherService } from '../src/outbox/outbox-dispatcher.service.js';
-import { INVITATION_EMAIL_QUEUE, NOTIFICATION_QUEUE } from '../src/outbox/outbox.constants.js';
+import { EVENT_ALERT_QUEUE, INVITATION_EMAIL_QUEUE, NOTIFICATION_QUEUE } from '../src/outbox/outbox.constants.js';
 import { OutboxRepository } from '../src/outbox/outbox.repository.js';
 
 const first = { id: '00000000-0000-4000-8000-000000000001', type: 'EVENT_RESCHEDULED' };
@@ -13,6 +13,7 @@ describe('OutboxDispatcherService', () => {
   const prismaOutbox = { findMany: vi.fn(), updateMany: vi.fn() };
   const queue = { add: vi.fn() };
   const emailQueue = { add: vi.fn() };
+  const alertQueue = { add: vi.fn() };
   let module: TestingModule;
   let dispatcher: OutboxDispatcherService;
 
@@ -29,6 +30,7 @@ describe('OutboxDispatcherService', () => {
         { provide: PrismaService, useValue: { outboxEvent: prismaOutbox } },
         { provide: getQueueToken(NOTIFICATION_QUEUE), useValue: queue },
         { provide: getQueueToken(INVITATION_EMAIL_QUEUE), useValue: emailQueue },
+        { provide: getQueueToken(EVENT_ALERT_QUEUE), useValue: alertQueue },
       ],
     }).compile();
     dispatcher = module.get(OutboxDispatcherService);
@@ -123,6 +125,20 @@ describe('OutboxDispatcherService', () => {
     expect(emailQueue.add).not.toHaveBeenCalled();
     expect(prismaOutbox.updateMany).toHaveBeenCalledExactlyOnceWith({
       where: { id: rsvp.id, publishedAt: null }, data: { publishedAt: expect.any(Date) },
+    });
+  });
+
+  it('queues an event alert on its own queue', async () => {
+    const alert = { id: '00000000-0000-4000-8000-000000000005', type: 'EVENT_ALERT_DUE' };
+    prismaOutbox.findMany.mockResolvedValue([alert]);
+
+    await dispatcher.dispatchPending();
+
+    expect(alertQueue.add).toHaveBeenCalledExactlyOnceWith(alert.type, { outboxEventId: alert.id }, { jobId: alert.id });
+    expect(queue.add).not.toHaveBeenCalled();
+    expect(emailQueue.add).not.toHaveBeenCalled();
+    expect(prismaOutbox.updateMany).toHaveBeenCalledExactlyOnceWith({
+      where: { id: alert.id, publishedAt: null }, data: { publishedAt: expect.any(Date) },
     });
   });
 });

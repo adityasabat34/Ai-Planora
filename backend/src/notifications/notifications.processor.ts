@@ -42,6 +42,8 @@ export class NotificationsProcessor extends WorkerHost {
         return this.saveInvitationResponseNotification(outboxEventId, outboxEvent.payload);
       case NotificationEventType.EVENT_RESCHEDULED:
         return this.saveRescheduleNotifications(outboxEventId, outboxEvent.payload);
+      default:
+        throw new UnrecoverableError('Unsupported in-app notification event type');
     }
   }
 
