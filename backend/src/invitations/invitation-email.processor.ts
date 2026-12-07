@@ -1,30 +1,23 @@
-import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
-import { Logger } from '@nestjs/common';
+import { Processor } from '@nestjs/bullmq';
 import { MailError } from '@nestjs/mail';
-import { DelayedError, UnrecoverableError, type Job } from 'bullmq';
+import { UnrecoverableError, type Job } from 'bullmq';
 import { isUUID } from 'class-validator';
 import { PrismaService } from '../database/prisma.service.js';
 import { NotificationEventType } from '../generated/prisma/client.js';
 import { getInvitationIdFromPayload } from '../outbox/invitation.payload.js';
+import { LoggedWorkerHost } from '../outbox/logged-worker.host.js';
 import { INVITATION_EMAIL_QUEUE, type OutboxJobData } from '../outbox/outbox.constants.js';
 import { InvitationMailService } from './invitation-mail.service.js';
 import { InvitationsRepository } from './invitations.repository.js';
 
 @Processor(INVITATION_EMAIL_QUEUE)
-export class InvitationEmailProcessor extends WorkerHost {
-  private readonly logger = new Logger(InvitationEmailProcessor.name);
-
+export class InvitationEmailProcessor extends LoggedWorkerHost {
   constructor(
     private readonly prisma: PrismaService,
     private readonly invitationsRepository: InvitationsRepository,
     private readonly invitationMail: InvitationMailService,
   ) {
-    super();
-  }
-
-  @OnWorkerEvent('error')
-  logWorkerError(error: Error) {
-    this.logger.error(error.message);
+    super(INVITATION_EMAIL_QUEUE);
   }
 
   async process(job: Job<OutboxJobData>, token?: string): Promise<void> {
@@ -48,8 +41,7 @@ export class InvitationEmailProcessor extends WorkerHost {
     if (!attempt) return;
     if (attempt.retryAt) {
       // A stalled job can return while its earlier delivery attempt still holds the database lease.
-      await job.moveToDelayed(Math.max(attempt.retryAt.getTime(), Date.now() + 1_000), token);
-      throw new DelayedError();
+      return this.delayUntil(job, Math.max(attempt.retryAt.getTime(), Date.now() + 1_000), token);
     }
 
     try {

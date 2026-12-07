@@ -16,7 +16,15 @@ export class PrismaService extends PrismaClient implements OnApplicationShutdown
       throw new Error('DATABASE_URL is required to configure Prisma.');
     }
 
-    super({ adapter: new PrismaPg({ connectionString }) });
+    super({
+      adapter: new PrismaPg({
+        connectionString,
+        async onConnect(client) {
+          // The adapter binds and reads timestamp wall times as UTC.
+          await client.query("SET TIME ZONE 'UTC'");
+        },
+      }),
+    });
   }
 
   async onApplicationShutdown(): Promise<void> {

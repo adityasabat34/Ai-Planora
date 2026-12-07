@@ -33,9 +33,10 @@ export class OutboxDispatcherService {
     for (const event of pending) {
       try {
         // Each queue reuses its job ID if a delivery was queued before publication failed.
-        await Promise.all(queues[event.type].map(queue =>
-          queue.add(event.type, { outboxEventId: event.id }, { jobId: event.id }),
-        ));
+        await Promise.all(queues[event.type].map(async queue => {
+          await queue.add(event.type, { outboxEventId: event.id }, { jobId: event.id });
+          this.logger.log(`${event.type} jobId=${event.id} queue=${queue.name} state=enqueued`);
+        }));
         await this.outboxRepository.markPublished(event.id);
       } catch {
         this.logger.warn(`Outbox event ${event.id} is still pending. Dispatch will retry.`);

@@ -1,23 +1,16 @@
-import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
-import { Logger } from '@nestjs/common';
+import { Processor } from '@nestjs/bullmq';
 import { UnrecoverableError, type Job } from 'bullmq';
 import { isUUID } from 'class-validator';
 import { PrismaService } from '../database/prisma.service.js';
 import { InvitationStatus, NotificationEventType, Prisma, type Event, type EventInvitation } from '../generated/prisma/client.js';
 import { getInvitationIdFromPayload } from '../outbox/invitation.payload.js';
+import { LoggedWorkerHost } from '../outbox/logged-worker.host.js';
 import { NOTIFICATION_QUEUE, type OutboxJobData } from '../outbox/outbox.constants.js';
 
 @Processor(NOTIFICATION_QUEUE)
-export class NotificationsProcessor extends WorkerHost {
-  private readonly logger = new Logger(NotificationsProcessor.name);
-
+export class NotificationsProcessor extends LoggedWorkerHost {
   constructor(private readonly prisma: PrismaService) {
-    super();
-  }
-
-  @OnWorkerEvent('error')
-  logWorkerError(error: Error) {
-    this.logger.error(error.message);
+    super(NOTIFICATION_QUEUE);
   }
 
   async process(job: Job<OutboxJobData>): Promise<void> {

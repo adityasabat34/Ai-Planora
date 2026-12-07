@@ -1,25 +1,18 @@
-import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
-import { Logger } from '@nestjs/common';
-import { DelayedError, UnrecoverableError, type Job } from 'bullmq';
+import { Processor } from '@nestjs/bullmq';
+import { UnrecoverableError, type Job } from 'bullmq';
 import { isUUID } from 'class-validator';
 import { PrismaService } from '../database/prisma.service.js';
 import { NotificationEventType } from '../generated/prisma/client.js';
+import { LoggedWorkerHost } from '../outbox/logged-worker.host.js';
 import { REMINDER_QUEUE, type OutboxJobData } from '../outbox/outbox.constants.js';
 import { RemindersRepository } from './reminders.repository.js';
 
 const { REMINDER_DUE } = NotificationEventType;
 
 @Processor(REMINDER_QUEUE)
-export class RemindersProcessor extends WorkerHost {
-  private readonly logger = new Logger(RemindersProcessor.name);
-
+export class RemindersProcessor extends LoggedWorkerHost {
   constructor(private readonly prisma: PrismaService, private readonly reminders: RemindersRepository) {
-    super();
-  }
-
-  @OnWorkerEvent('error')
-  logWorkerError(error: Error) {
-    this.logger.error(error.message);
+    super(REMINDER_QUEUE);
   }
 
   async process(job: Job<OutboxJobData>, token?: string): Promise<void> {
@@ -56,9 +49,6 @@ export class RemindersProcessor extends WorkerHost {
       await tx.reminder.update({ where: { id: reminderId }, data: { deliveredAt: now }, select: { id: true } });
     });
 
-    if (dueAt !== undefined) {
-      await job.moveToDelayed(dueAt, token);
-      throw new DelayedError();
-    }
+    if (dueAt !== undefined) return this.delayUntil(job, dueAt, token);
   }
 }

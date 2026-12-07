@@ -1,9 +1,9 @@
-import { InjectQueue, OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
-import { Logger } from '@nestjs/common';
-import { DelayedError, UnrecoverableError, type Job, type Queue } from 'bullmq';
+import { InjectQueue, Processor } from '@nestjs/bullmq';
+import { UnrecoverableError, type Job, type Queue } from 'bullmq';
 import { isUUID } from 'class-validator';
 import { PrismaService } from '../../database/prisma.service.js';
 import { NotificationEventType, Prisma, type Event } from '../../generated/prisma/client.js';
+import { LoggedWorkerHost } from '../../outbox/logged-worker.host.js';
 import { EVENT_ALERT_QUEUE, type OutboxJobData } from '../../outbox/outbox.constants.js';
 import { eventAlertDueTime, hasEventAlertAccess, lockAlertEvent } from './event-alert-schedule.js';
 
@@ -19,19 +19,12 @@ function isVersion(value: unknown): value is number {
 }
 
 @Processor(EVENT_ALERT_QUEUE)
-export class EventAlertsProcessor extends WorkerHost {
-  private readonly logger = new Logger(EventAlertsProcessor.name);
-
+export class EventAlertsProcessor extends LoggedWorkerHost {
   constructor(
     private readonly prisma: PrismaService,
     @InjectQueue(EVENT_ALERT_QUEUE) private readonly queue: Queue<AlertJob>,
   ) {
-    super();
-  }
-
-  @OnWorkerEvent('error')
-  logWorkerError(error: Error) {
-    this.logger.error(error.message);
+    super(EVENT_ALERT_QUEUE);
   }
 
   async process(job: Job<AlertJob>, token?: string): Promise<void> {
@@ -57,10 +50,7 @@ export class EventAlertsProcessor extends WorkerHost {
     }
 
     const dueAt = await this.deliverIfDue(outboxEventId, schedule, { alertId: target.alertId, revision: target.revision });
-    if (dueAt !== undefined) {
-      await job.moveToDelayed(dueAt, token);
-      throw new DelayedError();
-    }
+    if (dueAt !== undefined) return this.delayUntil(job, dueAt, token);
   }
 
   private async enqueueRescheduledAlerts(outboxEventId: string, { eventId, scheduleVersion }: AlertSchedule) {
@@ -84,14 +74,18 @@ export class EventAlertsProcessor extends WorkerHost {
       if (!alerts.length) return;
 
       const now = Date.now();
-      await this.queue.addBulk(alerts.map(alert => ({
+      const jobs = alerts.map(alert => ({
         name: EVENT_ALERT_DUE,
         data: { outboxEventId, target: { alertId: alert.id, revision: alert.revision } },
         opts: {
           jobId: `${outboxEventId}-${alert.id}-${alert.revision}`,
           delay: Math.max(0, eventAlertDueTime(event.startTime, alert.offsetMinutes) - now),
         },
-      })));
+      }));
+      await this.queue.addBulk(jobs);
+      for (const { name, opts } of jobs) {
+        this.logger.log(`${name} jobId=${opts.jobId} state=enqueued delayMs=${opts.delay}`);
+      }
       if (alerts.length < ALERT_BATCH_SIZE) return;
       afterId = alerts.at(-1)!.id;
     }
