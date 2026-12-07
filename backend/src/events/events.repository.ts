@@ -106,7 +106,7 @@ export class EventsRepository {
         data: { ...data, ...(scheduleChanged && { scheduleVersion: { increment: 1 } }) },
         select: {
           id: true, ownerId: true, title: true, startTime: true, endTime: true,
-          location: true, privateNote: true, createdAt: true, updatedAt: true,
+          location: true, meetingLink: true, privateNote: true, createdAt: true, updatedAt: true,
         },
       });
       if (!scheduleChanged) return await updateEvent;
@@ -177,9 +177,10 @@ export class EventsRepository {
     const { where, select } = visibleEventQuery(viewerId);
     // Keep access, the current schedule, and the confirmed revision on the same snapshot.
     return this.prisma.$transaction(async tx => {
-      const event = await tx.event.findUnique({ where: { id, ...where }, select });
-      if (!event) return null;
+      const row = await tx.event.findUnique({ where: { id, ...where }, select: { ...select, meetingLink: true } });
+      if (!row) return null;
 
+      const { meetingLink, ...event } = row;
       const details = toVisibleEvent(event, viewerId);
       const [membership] = event.members;
       const revision = details.awaitingReconfirmation && membership
@@ -190,6 +191,7 @@ export class EventsRepository {
         : null;
       return {
         ...details,
+        meetingLink,
         previousSchedule: revision && formatEventSchedule({
           startTime: revision.startTime, endTime: revision.endTime, scheduleVersion: revision.version,
         }),
@@ -256,6 +258,7 @@ export class EventsRepository {
           startTime: true,
           endTime: true,
           location: true,
+          meetingLink: true,
           privateNote: true,
           createdAt: true,
           updatedAt: true,

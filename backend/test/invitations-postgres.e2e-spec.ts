@@ -635,7 +635,12 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     const event = await createEvent();
     const path = `/events/${event.id}`;
     const openEvent = (cookie: string) => request(app.getHttpServer()).get(path).set('Cookie', cookie);
+    const meetingLink = 'https://meet.example.test/weekend-plan';
+    const saved = await request(app.getHttpServer()).patch(path).set('Cookie', ownerCookie).send({ meetingLink }).expect(200);
+    expect(saved.body.meetingLink).toBe(meetingLink);
     const { body: invitation } = await invite(event.id, guestEmail).expect(201);
+    const preview = await request(app.getHttpServer()).get(`/invitations/${invitation.id}`).set('Cookie', guestCookie).expect(200);
+    expect(preview.body.event).not.toHaveProperty('meetingLink');
     await openEvent(guestCookie).expect(404);
 
     const { body: otherInvitation } = await invite(event.id, inboxEmail).expect(201);
@@ -645,6 +650,7 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     await respond(invitation.id, 'ACCEPTED').expect(200);
     const { body: joinedEvent } = await openEvent(guestCookie).expect(200).expect('Cache-Control', 'no-store');
     expect(joinedEvent).toMatchObject({ id: event.id, title: event.title, ownerId, privateNote: null });
+    expect(joinedEvent.meetingLink).toBe(meetingLink);
     expect(joinedEvent).not.toHaveProperty('members');
     await db.eventMember.update({
       where: { eventId_userId: { eventId: event.id, userId: guestId } }, data: { privateNote: 'Attendee only' },
@@ -656,6 +662,9 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     await request(app.getHttpServer()).delete(path).set('Cookie', guestCookie).expect(404);
     await request(app.getHttpServer()).patch(path).set('Cookie', ownerCookie).send({ title: 'Changed by owner' }).expect(200);
     expect((await openEvent(guestCookie).expect(200)).body.title).toBe('Changed by owner');
+
+    await moveStart(event.id, hoursFromNow(50));
+    expect((await openEvent(guestCookie).expect(200)).body).toMatchObject({ meetingLink, awaitingReconfirmation: true });
 
     await request(app.getHttpServer()).delete(path).set('Cookie', ownerCookie).expect(204);
     await openEvent(guestCookie).expect(404);

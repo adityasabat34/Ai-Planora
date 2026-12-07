@@ -4,6 +4,7 @@ export type CreateEventInput = {
   startTime: Date;
   endTime: Date;
   location?: string;
+  meetingLink?: string | null;
   privateNote?: string;
 };
 
@@ -12,6 +13,7 @@ export type UpdateEventInput = {
   startTime?: Date;
   endTime?: Date;
   location?: string | null;
+  meetingLink?: string | null;
   privateNote?: string | null;
 };
 

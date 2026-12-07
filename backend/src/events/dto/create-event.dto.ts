@@ -1,7 +1,8 @@
 import { Transform } from 'class-transformer';
-import { IsISO8601, IsString, Length, Matches, MaxLength, ValidateIf } from 'class-validator';
+import { IsISO8601, IsOptional, IsString, IsUrl, Length, Matches, MaxLength, ValidateIf } from 'class-validator';
 
-import { TIMESTAMP_WITH_OFFSET } from '../events.constants.js';
+import { TIMESTAMP_WITH_OFFSET } from '../../common/iso-timestamp.js';
+import { MEETING_LINK_SCHEME, MEETING_LINK_URL_OPTIONS } from '../events.constants.js';
 
 export class CreateEventDto {
   @Transform(({ value }: { value: unknown }) => typeof value === 'string' ? value.trim() : value)
@@ -22,6 +23,12 @@ export class CreateEventDto {
   @IsString()
   @MaxLength(500)
   location?: string;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => typeof value === 'string' ? value.trim() : value)
+  @Matches(MEETING_LINK_SCHEME, { message: 'meetingLink must start with http:// or https://' })
+  @IsUrl(MEETING_LINK_URL_OPTIONS, { message: 'meetingLink must be a valid web URL without credentials' })
+  meetingLink?: string | null;
 
   @ValidateIf((_, value: unknown) => value !== undefined)
   @IsString()

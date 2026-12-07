@@ -11,6 +11,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { OutboxModule } from './outbox/outbox.module.js';
 import { createRedisQueueOptions } from './outbox/redis-queue.config.js';
+import { RemindersModule } from './reminders/reminders.module.js';
 
 @Module({
   imports: [
@@ -25,6 +26,7 @@ import { createRedisQueueOptions } from './outbox/redis-queue.config.js';
     EventsModule,
     InvitationsModule,
     NotificationsModule,
+    RemindersModule,
     OutboxModule,
   ],
   controllers: [AppController],

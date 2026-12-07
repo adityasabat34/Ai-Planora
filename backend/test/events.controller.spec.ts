@@ -28,7 +28,7 @@ describe('Events endpoints', () => {
   };
   const savedEvent = {
     id: '9877aa6d-9c1e-4320-9db6-83cb979833a0', ownerId: user.id, ...body,
-    location: null, privateNote: 'Only the owner can read this',
+    location: null, meetingLink: null, privateNote: 'Only the owner can read this',
     createdAt: '2026-11-23T00:00:00.000Z', updatedAt: '2026-11-23T00:00:00.000Z',
   };
 
@@ -52,7 +52,7 @@ describe('Events endpoints', () => {
     findRevision.mockResolvedValue(null);
     create.mockImplementation(async ({ data }) => ({
       id: '9877aa6d-9c1e-4320-9db6-83cb979833a0', ...data,
-      location: data.location ?? null, privateNote: data.privateNote ?? null,
+      location: data.location ?? null, meetingLink: data.meetingLink ?? null, privateNote: data.privateNote ?? null,
       createdAt: new Date('2026-11-23T00:00:00Z'), updatedAt: new Date('2026-11-23T00:00:00Z'),
     }));
   });
@@ -72,7 +72,7 @@ describe('Events endpoints', () => {
         },
         select: {
           id: true, ownerId: true, title: true, startTime: true, endTime: true,
-          location: true, privateNote: true, createdAt: true, updatedAt: true, scheduleVersion: true,
+          location: true, meetingLink: true, privateNote: true, createdAt: true, updatedAt: true, scheduleVersion: true,
           members: { where: { userId: user.id }, select: { privateNote: true, confirmedScheduleVersion: true } },
         },
       });
@@ -164,11 +164,11 @@ describe('Events endpoints', () => {
       data: {
         ownerId: user.id, title: body.title,
         startTime: new Date(body.startTime), endTime: new Date(body.endTime),
-        location: 'Office', privateNote: 'Bring notes',
+        location: 'Office', meetingLink: undefined, privateNote: 'Bring notes',
       },
       select: {
         id: true, ownerId: true, title: true, startTime: true, endTime: true,
-        location: true, privateNote: true, createdAt: true, updatedAt: true,
+        location: true, meetingLink: true, privateNote: true, createdAt: true, updatedAt: true,
       },
     });
     expect(response.body).toMatchObject({
@@ -181,6 +181,7 @@ describe('Events endpoints', () => {
   it('allows omitted optional fields', async () => {
     const response = await request(app.getHttpServer()).post('/events').set('Cookie', cookie).send(body).expect(201);
     expect(response.body.location).toBeNull();
+    expect(response.body.meetingLink).toBeNull();
     expect(response.body.privateNote).toBeNull();
   });
 

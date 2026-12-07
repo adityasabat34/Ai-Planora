@@ -76,7 +76,7 @@ describe('PATCH /events/:id', () => {
       where: { id: event.id, ownerId: user.id, deletedAt: null }, data: { title: 'Renamed' },
       select: {
         id: true, ownerId: true, title: true, startTime: true, endTime: true,
-        location: true, privateNote: true, createdAt: true, updatedAt: true,
+        location: true, meetingLink: true, privateNote: true, createdAt: true, updatedAt: true,
       },
     });
   });

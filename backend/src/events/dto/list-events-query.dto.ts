@@ -1,6 +1,6 @@
 import { IsISO8601, Matches } from 'class-validator';
 import { CursorPaginationQueryDto } from '../../common/dto/cursor-pagination-query.dto.js';
-import { TIMESTAMP_WITH_OFFSET } from '../events.constants.js';
+import { TIMESTAMP_WITH_OFFSET } from '../../common/iso-timestamp.js';
 
 export class ListEventsQueryDto extends CursorPaginationQueryDto {
   @IsISO8601({ strict: true, strictSeparator: true })

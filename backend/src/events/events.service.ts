@@ -61,6 +61,7 @@ export class EventsService {
     if (input.startTime !== undefined) data.startTime = startTime;
     if (input.endTime !== undefined) data.endTime = endTime;
     if (input.location !== undefined) data.location = input.location;
+    if (input.meetingLink !== undefined) data.meetingLink = input.meetingLink;
     if (input.privateNote !== undefined) data.privateNote = input.privateNote;
 
     const includesSchedule = input.startTime !== undefined || input.endTime !== undefined;
@@ -136,6 +137,7 @@ export class EventsService {
       startTime,
       endTime,
       location: input.location,
+      meetingLink: input.meetingLink,
       privateNote: input.privateNote,
     });
   }

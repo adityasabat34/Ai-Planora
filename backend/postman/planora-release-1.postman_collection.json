@@ -1,0 +1,3210 @@
+{
+  "info": {
+    "name": "Planora · Release 1 Backend",
+    "description": "Manual collection for all 32 backend routes. Use Postman desktop to send local requests. Start the backend with migrated PostgreSQL and Redis. The default API URL is http://localhost:3001. Change baseUrl in Collection Variables if your backend uses another port.\n\n**Start with the two accounts.** Use the register request once per test account, or use its login request for an existing account. Then set its username if the profile shows onboardingRequired. The default example.test addresses are suitable for local file mail. For actual SMTP delivery, set the test addresses before registering or logging in and use inboxes you control.\n\n**Run requests individually.** The folders include choices such as accept or decline, and cleanup requests that change state. Auth requests capture separate organizer and attendee cookies. Refresh or log in again if the access token expires. Google requests require a real Google ID token with the returned client ID as audience and the fresh nonce from the challenge.\n\n**Two-user walkthrough.** Create a multi-day event as the organizer and send the invite. In the attendee's bell feed, wait for EVENT_INVITATION_CREATED before accepting. Open the preview as the attendee and accept, then check the organizer's feed for EVENT_INVITATION_RESPONDED. Open the event as the attendee to confirm the meeting link and set an alert. Move the event as the organizer and send the stale RSVP check as the attendee. In the attendee's feed, wait for EVENT_RESCHEDULED before opening the moved event and reconfirming.\n\n**Delayed delivery.** The default event starts 20 minutes from creation. For a shorter run, set eventStartInMinutes to 4 before creating the event and finish account setup first. Set the alert before moving the event. After the original alert time and before the new alert time, run the obsolete-alert check. After the new alert time, run the current-alert check. Create a standalone reminder and check the organizer's bell after its due time. Allow a short delay for the outbox dispatcher and worker. Run the trash and cleanup requests after the timing checks.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "noauth"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3001",
+      "type": "string"
+    },
+    {
+      "key": "ownerName",
+      "value": "Planora Demo Organizer",
+      "type": "string"
+    },
+    {
+      "key": "ownerEmail",
+      "value": "planora-owner@example.test",
+      "type": "string"
+    },
+    {
+      "key": "ownerUsername",
+      "value": "planora_demo_owner",
+      "type": "string"
+    },
+    {
+      "key": "ownerPassword",
+      "value": "PlanoraDemoOwner42!",
+      "type": "string"
+    },
+    {
+      "key": "guestName",
+      "value": "Planora Demo Attendee",
+      "type": "string"
+    },
+    {
+      "key": "guestEmail",
+      "value": "planora-guest@example.test",
+      "type": "string"
+    },
+    {
+      "key": "guestUsername",
+      "value": "planora_demo_guest",
+      "type": "string"
+    },
+    {
+      "key": "guestPassword",
+      "value": "PlanoraDemoGuest42!",
+      "type": "string"
+    },
+    {
+      "key": "googleFullName",
+      "value": "Planora Google Demo",
+      "type": "string"
+    },
+    {
+      "key": "googleIdToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "googleClientId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "googleNonce",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "googleNonceCookie",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "googleSignupCookie",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "googleAccessToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "googleRefreshToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "ownerAccessToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "ownerRefreshToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "guestAccessToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "guestRefreshToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "eventTitle",
+      "value": "Planora Release 1 demo",
+      "type": "string"
+    },
+    {
+      "key": "meetingLink",
+      "value": "https://meet.example.test/planora-release-1",
+      "type": "string"
+    },
+    {
+      "key": "eventStartInMinutes",
+      "value": "20",
+      "type": "string"
+    },
+    {
+      "key": "rescheduleByMinutes",
+      "value": "3",
+      "type": "string"
+    },
+    {
+      "key": "alertOffsetMinutes",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "reminderDelayMinutes",
+      "value": "2",
+      "type": "string"
+    },
+    {
+      "key": "reminderRescheduleMinutes",
+      "value": "4",
+      "type": "string"
+    },
+    {
+      "key": "reminderMessage",
+      "value": "Check the Planora reminder",
+      "type": "string"
+    },
+    {
+      "key": "pageSize",
+      "value": "20",
+      "type": "string"
+    },
+    {
+      "key": "cursor",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "eventId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "invitationId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "reminderId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "eventStartAt",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "eventEndAt",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "eventScheduleVersion",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "invitationScheduleVersion",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "previousScheduleVersion",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "const planoraTextVariables = [\"ownerName\",\"ownerEmail\",\"ownerUsername\",\"ownerPassword\",\"guestName\",\"guestEmail\",\"guestUsername\",\"guestPassword\",\"googleFullName\",\"googleIdToken\",\"eventTitle\",\"meetingLink\",\"reminderMessage\"];",
+          "for (const key of planoraTextVariables) {",
+          "    const value = String(pm.variables.get(key) ?? '');",
+          "    pm.variables.set(key + 'Escaped', JSON.stringify(value).slice(1, -1));",
+          "}"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "01 · Start and sign in",
+      "description": "Check that the API is running, then prepare the two test accounts.",
+      "item": [
+        {
+          "name": "Check backend",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "text/plain"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                ""
+              ]
+            },
+            "description": "The root endpoint should return Hello World!"
+          },
+          "response": []
+        },
+        {
+          "name": "Organizer",
+          "description": "Register once for a new test account, or log in if it already exists. Finish username setup before using events or reminders.",
+          "item": [
+            {
+              "name": "Register organizer",
+              "protocolProfileBehavior": {
+                "disableCookies": true
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 201', function () {",
+                      "    pm.expect(pm.response.code).to.be.oneOf([201]);",
+                      "});",
+                      "function planoraCookie(name) {",
+                      "    const prefix = name + '=';",
+                      "    const header = pm.response.headers.all().find(({ key, value }) =>",
+                      "        key.toLowerCase() === 'set-cookie' && value.startsWith(prefix));",
+                      "    return header ? header.value.split(';', 1)[0].slice(prefix.length) : '';",
+                      "}",
+                      "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                      "    const session = pm.response.json();",
+                      "    const access = session.token ? encodeURIComponent(session.token) : planoraCookie('access_token');",
+                      "    const refresh = planoraCookie('refresh_token');",
+                      "    pm.test('Session credentials received', function () {",
+                      "        pm.expect(access).to.be.a('string').and.not.empty;",
+                      "        pm.expect(refresh).to.be.a('string').and.not.empty;",
+                      "    });",
+                      "    pm.collectionVariables.set('ownerAccessToken', access);",
+                      "    pm.collectionVariables.set('ownerRefreshToken', refresh);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"fullName\": \"{{ownerNameEscaped}}\",\n  \"email\": \"{{ownerEmailEscaped}}\",\n  \"password\": \"{{ownerPasswordEscaped}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/auth/register",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "register"
+                  ]
+                },
+                "description": "Creates an email/password test account and captures its access and refresh cookies."
+              },
+              "response": []
+            },
+            {
+              "name": "Log in as organizer",
+              "protocolProfileBehavior": {
+                "disableCookies": true
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', function () {",
+                      "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                      "});",
+                      "function planoraCookie(name) {",
+                      "    const prefix = name + '=';",
+                      "    const header = pm.response.headers.all().find(({ key, value }) =>",
+                      "        key.toLowerCase() === 'set-cookie' && value.startsWith(prefix));",
+                      "    return header ? header.value.split(';', 1)[0].slice(prefix.length) : '';",
+                      "}",
+                      "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                      "    const session = pm.response.json();",
+                      "    const access = session.token ? encodeURIComponent(session.token) : planoraCookie('access_token');",
+                      "    const refresh = planoraCookie('refresh_token');",
+                      "    pm.test('Session credentials received', function () {",
+                      "        pm.expect(access).to.be.a('string').and.not.empty;",
+                      "        pm.expect(refresh).to.be.a('string').and.not.empty;",
+                      "    });",
+                      "    pm.collectionVariables.set('ownerAccessToken', access);",
+                      "    pm.collectionVariables.set('ownerRefreshToken', refresh);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"email\": \"{{ownerEmailEscaped}}\",\n  \"password\": \"{{ownerPasswordEscaped}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/auth/login",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "login"
+                  ]
+                },
+                "description": "Use this for an account that already exists."
+              },
+              "response": []
+            },
+            {
+              "name": "Check username availability",
+              "protocolProfileBehavior": {
+                "disableCookies": true
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', function () {",
+                      "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/users/username-availability?username={{ownerUsername}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "users",
+                    "username-availability"
+                  ],
+                  "query": [
+                    {
+                      "key": "username",
+                      "value": "{{ownerUsername}}"
+                    }
+                  ]
+                },
+                "description": "Shows whether the desired username is available."
+              },
+              "response": []
+            },
+            {
+              "name": "Claim username",
+              "protocolProfileBehavior": {
+                "disableCookies": true
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', function () {",
+                      "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Cookie",
+                    "value": "access_token={{ownerAccessToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"username\": \"{{ownerUsernameEscaped}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/users/me/username",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "users",
+                    "me",
+                    "username"
+                  ]
+                },
+                "description": "Completes onboarding for new accounts. The same username can be submitted again."
+              },
+              "response": []
+            },
+            {
+              "name": "Get account profile",
+              "protocolProfileBehavior": {
+                "disableCookies": true
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', function () {",
+                      "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Cookie",
+                    "value": "access_token={{ownerAccessToken}}"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/users/me",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "users",
+                    "me"
+                  ]
+                },
+                "description": "Shows the current user and onboardingRequired."
+              },
+              "response": []
+            }
+          ]
+        },
+        {
+          "name": "Invitee",
+          "description": "Register once for a new test account, or log in if it already exists. Finish username setup before using events or reminders.",
+          "item": [
+            {
+              "name": "Register invitee",
+              "protocolProfileBehavior": {
+                "disableCookies": true
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 201', function () {",
+                      "    pm.expect(pm.response.code).to.be.oneOf([201]);",
+                      "});",
+                      "function planoraCookie(name) {",
+                      "    const prefix = name + '=';",
+                      "    const header = pm.response.headers.all().find(({ key, value }) =>",
+                      "        key.toLowerCase() === 'set-cookie' && value.startsWith(prefix));",
+                      "    return header ? header.value.split(';', 1)[0].slice(prefix.length) : '';",
+                      "}",
+                      "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                      "    const session = pm.response.json();",
+                      "    const access = session.token ? encodeURIComponent(session.token) : planoraCookie('access_token');",
+                      "    const refresh = planoraCookie('refresh_token');",
+                      "    pm.test('Session credentials received', function () {",
+                      "        pm.expect(access).to.be.a('string').and.not.empty;",
+                      "        pm.expect(refresh).to.be.a('string').and.not.empty;",
+                      "    });",
+                      "    pm.collectionVariables.set('guestAccessToken', access);",
+                      "    pm.collectionVariables.set('guestRefreshToken', refresh);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"fullName\": \"{{guestNameEscaped}}\",\n  \"email\": \"{{guestEmailEscaped}}\",\n  \"password\": \"{{guestPasswordEscaped}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/auth/register",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "register"
+                  ]
+                },
+                "description": "Creates an email/password test account and captures its access and refresh cookies."
+              },
+              "response": []
+            },
+            {
+              "name": "Log in as invitee",
+              "protocolProfileBehavior": {
+                "disableCookies": true
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', function () {",
+                      "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                      "});",
+                      "function planoraCookie(name) {",
+                      "    const prefix = name + '=';",
+                      "    const header = pm.response.headers.all().find(({ key, value }) =>",
+                      "        key.toLowerCase() === 'set-cookie' && value.startsWith(prefix));",
+                      "    return header ? header.value.split(';', 1)[0].slice(prefix.length) : '';",
+                      "}",
+                      "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                      "    const session = pm.response.json();",
+                      "    const access = session.token ? encodeURIComponent(session.token) : planoraCookie('access_token');",
+                      "    const refresh = planoraCookie('refresh_token');",
+                      "    pm.test('Session credentials received', function () {",
+                      "        pm.expect(access).to.be.a('string').and.not.empty;",
+                      "        pm.expect(refresh).to.be.a('string').and.not.empty;",
+                      "    });",
+                      "    pm.collectionVariables.set('guestAccessToken', access);",
+                      "    pm.collectionVariables.set('guestRefreshToken', refresh);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"email\": \"{{guestEmailEscaped}}\",\n  \"password\": \"{{guestPasswordEscaped}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/auth/login",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "login"
+                  ]
+                },
+                "description": "Use this for an account that already exists."
+              },
+              "response": []
+            },
+            {
+              "name": "Check username availability",
+              "protocolProfileBehavior": {
+                "disableCookies": true
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', function () {",
+                      "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/users/username-availability?username={{guestUsername}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "users",
+                    "username-availability"
+                  ],
+                  "query": [
+                    {
+                      "key": "username",
+                      "value": "{{guestUsername}}"
+                    }
+                  ]
+                },
+                "description": "Shows whether the desired username is available."
+              },
+              "response": []
+            },
+            {
+              "name": "Claim username",
+              "protocolProfileBehavior": {
+                "disableCookies": true
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', function () {",
+                      "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Cookie",
+                    "value": "access_token={{guestAccessToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"username\": \"{{guestUsernameEscaped}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/users/me/username",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "users",
+                    "me",
+                    "username"
+                  ]
+                },
+                "description": "Completes onboarding for new accounts. The same username can be submitted again."
+              },
+              "response": []
+            },
+            {
+              "name": "Get account profile",
+              "protocolProfileBehavior": {
+                "disableCookies": true
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', function () {",
+                      "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Cookie",
+                    "value": "access_token={{guestAccessToken}}"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/users/me",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "users",
+                    "me"
+                  ]
+                },
+                "description": "Shows the current user and onboardingRequired."
+              },
+              "response": []
+            }
+          ]
+        },
+        {
+          "name": "Refresh sessions",
+          "description": "Use these when an access cookie expires during the demo.",
+          "item": [
+            {
+              "name": "Refresh organizer session",
+              "protocolProfileBehavior": {
+                "disableCookies": true
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', function () {",
+                      "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                      "});",
+                      "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                      "    const result = pm.response.json();",
+                      "    pm.test('Access token renewed', function () { pm.expect(result.token).to.be.a('string').and.not.empty; });",
+                      "    if (result.token) pm.collectionVariables.set('ownerAccessToken', encodeURIComponent(result.token));",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Cookie",
+                    "value": "refresh_token={{ownerRefreshToken}}"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/auth/refresh",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "refresh"
+                  ]
+                },
+                "description": "Renews the access token using this account’s refresh cookie."
+              },
+              "response": []
+            },
+            {
+              "name": "Refresh invitee session",
+              "protocolProfileBehavior": {
+                "disableCookies": true
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', function () {",
+                      "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                      "});",
+                      "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                      "    const result = pm.response.json();",
+                      "    pm.test('Access token renewed', function () { pm.expect(result.token).to.be.a('string').and.not.empty; });",
+                      "    if (result.token) pm.collectionVariables.set('guestAccessToken', encodeURIComponent(result.token));",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Cookie",
+                    "value": "refresh_token={{guestRefreshToken}}"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/auth/refresh",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "refresh"
+                  ]
+                },
+                "description": "Renews the access token using this account’s refresh cookie."
+              },
+              "response": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "02 · Events",
+      "description": "Create the demo event and check event and calendar visibility. Use Move event after the attendee has accepted and set an alert.",
+      "item": [
+        {
+          "name": "Create a multi-day event with a meeting link",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const minutes = Number(pm.variables.get('eventStartInMinutes'));",
+                  "if (!Number.isFinite(minutes) || minutes <= 0) throw new Error('eventStartInMinutes must be positive.');",
+                  "const start = Date.now() + minutes * 60_000;",
+                  "pm.variables.set('newEventStart', new Date(start).toISOString());",
+                  "pm.variables.set('newEventEnd', new Date(start + 26 * 3_600_000).toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([201]);",
+                  "});",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    const event = pm.response.json();",
+                  "    if (typeof event.id === 'string') pm.collectionVariables.set('eventId', event.id);",
+                  "    if (event.startTime) pm.collectionVariables.set('eventStartAt', event.startTime);",
+                  "    if (event.endTime) pm.collectionVariables.set('eventEndAt', event.endTime);",
+                  "    if (Number.isInteger(event.scheduleVersion)) pm.collectionVariables.set('eventScheduleVersion', event.scheduleVersion);",
+                  "}",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    pm.collectionVariables.set('eventScheduleVersion', 1);",
+                  "    pm.collectionVariables.set('invitationScheduleVersion', 1);",
+                  "    pm.collectionVariables.unset('previousScheduleVersion');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{ownerAccessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"{{eventTitleEscaped}}\",\n  \"startTime\": \"{{newEventStart}}\",\n  \"endTime\": \"{{newEventEnd}}\",\n  \"location\": \"Online\",\n  \"meetingLink\": \"{{meetingLinkEscaped}}\",\n  \"privateNote\": \"Organizer only\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "Creates an event that lasts 26 hours and saves its ID and times. Use a test meeting URL."
+          },
+          "response": []
+        },
+        {
+          "name": "Open event as organizer",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    const event = pm.response.json();",
+                  "    if (typeof event.id === 'string') pm.collectionVariables.set('eventId', event.id);",
+                  "    if (event.startTime) pm.collectionVariables.set('eventStartAt', event.startTime);",
+                  "    if (event.endTime) pm.collectionVariables.set('eventEndAt', event.endTime);",
+                  "    if (Number.isInteger(event.scheduleVersion)) pm.collectionVariables.set('eventScheduleVersion', event.scheduleVersion);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{ownerAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}"
+              ]
+            },
+            "description": "Shows the meeting link and the organizer’s own private note."
+          },
+          "response": []
+        },
+        {
+          "name": "Open event as attendee",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    const event = pm.response.json();",
+                  "    if (typeof event.id === 'string') pm.collectionVariables.set('eventId', event.id);",
+                  "    if (event.startTime) pm.collectionVariables.set('eventStartAt', event.startTime);",
+                  "    if (event.endTime) pm.collectionVariables.set('eventEndAt', event.endTime);",
+                  "    if (Number.isInteger(event.scheduleVersion)) pm.collectionVariables.set('eventScheduleVersion', event.scheduleVersion);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{guestAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}"
+              ]
+            },
+            "description": "Run after accepting. After a move, check awaitingReconfirmation and previousSchedule. This request saves the current schedule version."
+          },
+          "response": []
+        },
+        {
+          "name": "List calendar as organizer",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const eventStart = Date.parse(pm.variables.get('eventStartAt'));",
+                  "const reference = Number.isFinite(eventStart) ? eventStart : Date.now();",
+                  "pm.variables.set('calendarFrom', new Date(reference - 24 * 60 * 60 * 1000).toISOString());",
+                  "pm.variables.set('calendarTo', new Date(reference + 3 * 24 * 60 * 60 * 1000).toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{ownerAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events?from={{calendarFrom}}&to={{calendarTo}}&limit={{pageSize}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "{{calendarFrom}}"
+                },
+                {
+                  "key": "to",
+                  "value": "{{calendarTo}}"
+                },
+                {
+                  "key": "limit",
+                  "value": "{{pageSize}}"
+                },
+                {
+                  "key": "cursor",
+                  "value": "{{cursor}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Lists the caller’s owned and joined events in a date range around the demo event, with cursor pagination."
+          },
+          "response": []
+        },
+        {
+          "name": "List calendar as attendee",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const eventStart = Date.parse(pm.variables.get('eventStartAt'));",
+                  "const reference = Number.isFinite(eventStart) ? eventStart : Date.now();",
+                  "pm.variables.set('calendarFrom', new Date(reference - 24 * 60 * 60 * 1000).toISOString());",
+                  "pm.variables.set('calendarTo', new Date(reference + 3 * 24 * 60 * 60 * 1000).toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{guestAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events?from={{calendarFrom}}&to={{calendarTo}}&limit={{pageSize}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "{{calendarFrom}}"
+                },
+                {
+                  "key": "to",
+                  "value": "{{calendarTo}}"
+                },
+                {
+                  "key": "limit",
+                  "value": "{{pageSize}}"
+                },
+                {
+                  "key": "cursor",
+                  "value": "{{cursor}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Lists the caller’s owned and joined events in a date range around the demo event, with cursor pagination."
+          },
+          "response": []
+        },
+        {
+          "name": "Move event and keep its duration",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const minutes = Number(pm.variables.get('rescheduleByMinutes'));",
+                  "if (!Number.isFinite(minutes) || minutes <= 0) throw new Error('rescheduleByMinutes must be positive.');",
+                  "const start = Date.parse(pm.variables.get('eventStartAt'));",
+                  "const end = Date.parse(pm.variables.get('eventEndAt'));",
+                  "if (!Number.isFinite(start) || !Number.isFinite(end)) throw new Error('Create or open the demo event first.');",
+                  "pm.variables.set('movedStart', new Date(start + minutes * 60_000).toISOString());",
+                  "pm.variables.set('movedEnd', new Date(end + minutes * 60_000).toISOString());",
+                  "pm.variables.set('versionBeforeMove', pm.variables.get('eventScheduleVersion'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    const event = pm.response.json();",
+                  "    if (typeof event.id === 'string') pm.collectionVariables.set('eventId', event.id);",
+                  "    if (event.startTime) pm.collectionVariables.set('eventStartAt', event.startTime);",
+                  "    if (event.endTime) pm.collectionVariables.set('eventEndAt', event.endTime);",
+                  "    if (Number.isInteger(event.scheduleVersion)) pm.collectionVariables.set('eventScheduleVersion', event.scheduleVersion);",
+                  "}",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    pm.collectionVariables.set('previousScheduleVersion', pm.variables.get('versionBeforeMove'));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{ownerAccessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"startTime\": \"{{movedStart}}\",\n  \"endTime\": \"{{movedEnd}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}"
+              ]
+            },
+            "description": "Moves start and end by rescheduleByMinutes. Saves the previous version for the stale RSVP check. Open the moved event to get the latest version."
+          },
+          "response": []
+        },
+        {
+          "name": "Edit only the meeting link",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{ownerAccessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"meetingLink\": \"{{meetingLinkEscaped}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}"
+              ]
+            },
+            "description": "Set meetingLink first, or edit the body to null to clear the link."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "03 · Invitations and RSVPs",
+      "description": "Send the invite as organizer. Open the preview as attendee before accepting or declining. Use either accept or decline for a given invitation.",
+      "item": [
+        {
+          "name": "Invite the attendee",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201 or 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([201,200]);",
+                  "});",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    const result = pm.response.json();",
+                  "    pm.test('Resource ID returned', function () { pm.expect(result.id).to.be.a('string').and.not.empty; });",
+                  "    if (typeof result.id === 'string') pm.collectionVariables.set('invitationId', result.id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{ownerAccessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{guestEmailEscaped}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}/invitations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}",
+                "invitations"
+              ]
+            },
+            "description": "Saves the invitation ID. A repeat send returns the original invitation. If testing SMTP delivery, use an address you control."
+          },
+          "response": []
+        },
+        {
+          "name": "Open sent invitation",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{ownerAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}/invitations/{{invitationId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}",
+                "invitations",
+                "{{invitationId}}"
+              ]
+            },
+            "description": "Reads a single invitation the organizer sent."
+          },
+          "response": []
+        },
+        {
+          "name": "List received invitations",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{guestAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/invitations?limit={{pageSize}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "invitations"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "{{pageSize}}"
+                },
+                {
+                  "key": "cursor",
+                  "value": "{{cursor}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Lists invitations received by the invitee account."
+          },
+          "response": []
+        },
+        {
+          "name": "Open invitation preview",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    const { event } = pm.response.json();",
+                  "    if (Number.isInteger(event.scheduleVersion)) {",
+                  "        pm.collectionVariables.set('invitationScheduleVersion', event.scheduleVersion);",
+                  "        pm.collectionVariables.set('eventScheduleVersion', event.scheduleVersion);",
+                  "    }",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{guestAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/invitations/{{invitationId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "invitations",
+                "{{invitationId}}"
+              ]
+            },
+            "description": "Saves the version shown in the preview for the RSVP requests."
+          },
+          "response": []
+        },
+        {
+          "name": "Check pending attendee cannot open event",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([404]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{guestAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}"
+              ]
+            },
+            "description": "Run before accepting, or after declining. The invitation preview remains the place to read the invitation."
+          },
+          "response": []
+        },
+        {
+          "name": "Accept invitation",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{guestAccessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"ACCEPTED\",\n  \"scheduleVersion\": {{invitationScheduleVersion}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/invitations/{{invitationId}}/response",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "invitations",
+                "{{invitationId}}",
+                "response"
+              ]
+            },
+            "description": "Accepts the version last shown in the preview. Use this for the main demo."
+          },
+          "response": []
+        },
+        {
+          "name": "Decline invitation",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{guestAccessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"DECLINED\",\n  \"scheduleVersion\": {{invitationScheduleVersion}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/invitations/{{invitationId}}/response",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "invitations",
+                "{{invitationId}}",
+                "response"
+              ]
+            },
+            "description": "Use a fresh pending invitation to test the decline branch."
+          },
+          "response": []
+        },
+        {
+          "name": "Check stale RSVP after moving the event",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!Number.isInteger(Number(pm.variables.get('previousScheduleVersion'))) || Number(pm.variables.get('previousScheduleVersion')) < 1) throw new Error('Move the event first to capture its old version.');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 409', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([409]);",
+                  "});",
+                  "if (pm.response.code === 409) {",
+                  "    const result = pm.response.json();",
+                  "    pm.test('Returns the latest schedule', function () {",
+                  "        pm.expect(result.code).to.equal('EVENT_SCHEDULE_CHANGED');",
+                  "        pm.expect(result.event.scheduleVersion).to.be.a('number');",
+                  "    });",
+                  "    if (Number.isInteger(result.event?.scheduleVersion)) pm.collectionVariables.set('eventScheduleVersion', result.event.scheduleVersion);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{guestAccessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"ACCEPTED\",\n  \"scheduleVersion\": {{previousScheduleVersion}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/invitations/{{invitationId}}/response",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "invitations",
+                "{{invitationId}}",
+                "response"
+              ]
+            },
+            "description": "Run after Move event. The old schedule version should return 409 with the current schedule."
+          },
+          "response": []
+        },
+        {
+          "name": "Reconfirm attendance after a move",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 204', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([204]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{guestAccessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"ACCEPTED\",\n  \"scheduleVersion\": {{eventScheduleVersion}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}/reconfirmation",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}",
+                "reconfirmation"
+              ]
+            },
+            "description": "Use after an accepted attendee opens the moved event or receives the current schedule in the stale RSVP response."
+          },
+          "response": []
+        },
+        {
+          "name": "Decline the new schedule",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 204', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([204]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{guestAccessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"DECLINED\",\n  \"scheduleVersion\": {{eventScheduleVersion}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}/reconfirmation",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}",
+                "reconfirmation"
+              ]
+            },
+            "description": "Use instead of accepting the new schedule to test leaving. The attendee's pending event alert should then skip delivery."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "04 · Event alerts and bell",
+      "description": "Set the attendee’s personal alert before moving the accepted event. Event alerts arrive in the shared notifications feed.",
+      "item": [
+        {
+          "name": "View personal event alert",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{guestAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}/alerts/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}",
+                "alerts",
+                "me"
+              ]
+            },
+            "description": "Returns offsetMinutes or null when off."
+          },
+          "response": []
+        },
+        {
+          "name": "Set or change personal event alert",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{guestAccessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"offsetMinutes\": {{alertOffsetMinutes}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}/alerts/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}",
+                "alerts",
+                "me"
+              ]
+            },
+            "description": "The trigger must still be in the future. Repeat the same request to check that it keeps a single setting."
+          },
+          "response": []
+        },
+        {
+          "name": "Organizer bell feed",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    pm.test('Notification page', function () { pm.expect(pm.response.json().items).to.be.an('array'); });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{ownerAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/notifications?limit={{pageSize}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "notifications"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "{{pageSize}}"
+                },
+                {
+                  "key": "cursor",
+                  "value": "{{cursor}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Returns notifications for this account. Repeat after the dispatcher and workers have run."
+          },
+          "response": []
+        },
+        {
+          "name": "Attendee bell feed",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    pm.test('Notification page', function () { pm.expect(pm.response.json().items).to.be.an('array'); });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{guestAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/notifications?limit={{pageSize}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "notifications"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "{{pageSize}}"
+                },
+                {
+                  "key": "cursor",
+                  "value": "{{cursor}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Returns notifications for this account. Repeat after the dispatcher and workers have run."
+          },
+          "response": []
+        },
+        {
+          "name": "Check obsolete alert stayed silent",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    const eventId = pm.variables.get('eventId');",
+                  "    const alerts = pm.response.json().items.filter(item => item.type === 'EVENT_ALERT_DUE' && item.eventId === eventId);",
+                  "    pm.test('The demo event has 0 alert notifications', function () { pm.expect(alerts).to.have.lengthOf(0); });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{guestAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/notifications?limit=100",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "notifications"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "100"
+                }
+              ]
+            },
+            "description": "Check after the old alert time and before the moved alert time. Use a fresh demo event and leave the attendee alert enabled."
+          },
+          "response": []
+        },
+        {
+          "name": "Check the moved alert arrived once",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    const eventId = pm.variables.get('eventId');",
+                  "    const alerts = pm.response.json().items.filter(item => item.type === 'EVENT_ALERT_DUE' && item.eventId === eventId);",
+                  "    pm.test('The demo event has 1 alert notification', function () { pm.expect(alerts).to.have.lengthOf(1); });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{guestAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/notifications?limit=100",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "notifications"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "100"
+                }
+              ]
+            },
+            "description": "Check after the new alert time and allow for worker delay. The attendee must still have access and their alert must remain enabled."
+          },
+          "response": []
+        },
+        {
+          "name": "Turn off personal event alert",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 204', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([204]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{guestAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}/alerts/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}",
+                "alerts",
+                "me"
+              ]
+            },
+            "description": "Removes the attendee’s own alert. Run after any timed delivery checks."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "05 · Standalone reminders",
+      "description": "Use the organizer account. This setting is independent of the event alert.",
+      "item": [
+        {
+          "name": "Create reminder",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const minutes = Number(pm.variables.get('reminderDelayMinutes'));",
+                  "if (!Number.isFinite(minutes) || minutes <= 0) throw new Error('reminderDelayMinutes must be positive.');",
+                  "pm.variables.set('newReminderDueAt', new Date(Date.now() + minutes * 60_000).toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([201]);",
+                  "});",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    const result = pm.response.json();",
+                  "    pm.test('Resource ID returned', function () { pm.expect(result.id).to.be.a('string').and.not.empty; });",
+                  "    if (typeof result.id === 'string') pm.collectionVariables.set('reminderId', result.id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{ownerAccessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"{{reminderMessageEscaped}}\",\n  \"dueAt\": \"{{newReminderDueAt}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/reminders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reminders"
+              ]
+            },
+            "description": "Sets a due time relative to now and saves the new reminder ID."
+          },
+          "response": []
+        },
+        {
+          "name": "List reminders",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{ownerAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/reminders?limit={{pageSize}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reminders"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "{{pageSize}}"
+                },
+                {
+                  "key": "cursor",
+                  "value": "{{cursor}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Lists only the organizer’s reminders. Inspect deliveredAt after delivery."
+          },
+          "response": []
+        },
+        {
+          "name": "Edit and reschedule reminder",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const minutes = Number(pm.variables.get('reminderRescheduleMinutes'));",
+                  "if (!Number.isFinite(minutes) || minutes <= 0) throw new Error('reminderRescheduleMinutes must be positive.');",
+                  "pm.variables.set('movedReminderDueAt', new Date(Date.now() + minutes * 60_000).toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{ownerAccessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"{{reminderMessageEscaped}}\",\n  \"dueAt\": \"{{movedReminderDueAt}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/reminders/{{reminderId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reminders",
+                "{{reminderId}}"
+              ]
+            },
+            "description": "Moves the due time relative to now. To test the obsolete job, run before the original due time."
+          },
+          "response": []
+        },
+        {
+          "name": "Check the reminder arrived",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    const message = pm.variables.get('reminderMessage');",
+                  "    const reminders = pm.response.json().items.filter(item => item.type === 'REMINDER_DUE' && item.body === message);",
+                  "    pm.test('Reminder notification arrived once', function () { pm.expect(reminders).to.have.lengthOf(1); });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{ownerAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/notifications?limit=100",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "notifications"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "100"
+                }
+              ]
+            },
+            "description": "After the due time, checks that the notification feed contains a reminder with the configured message. Use a unique reminderMessage to distinguish runs."
+          },
+          "response": []
+        },
+        {
+          "name": "Delete reminder",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 204', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([204]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{ownerAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/reminders/{{reminderId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reminders",
+                "{{reminderId}}"
+              ]
+            },
+            "description": "Removes the reminder. A pending delivery job should skip it."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "06 · Recycle bin and cleanup",
+      "description": "Run after the RSVP and timed delivery checks. Restore before trying to open an event from its calendar.",
+      "item": [
+        {
+          "name": "Move event to recycle bin",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 204', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([204]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{ownerAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}"
+              ]
+            },
+            "description": "Soft-deletes the organizer’s test event."
+          },
+          "response": []
+        },
+        {
+          "name": "List recycle bin",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{ownerAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events/trash?limit={{pageSize}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "trash"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "{{pageSize}}"
+                },
+                {
+                  "key": "cursor",
+                  "value": "{{cursor}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Lists the organizer’s recoverable events."
+          },
+          "response": []
+        },
+        {
+          "name": "Restore event",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    const event = pm.response.json();",
+                  "    if (typeof event.id === 'string') pm.collectionVariables.set('eventId', event.id);",
+                  "    if (event.startTime) pm.collectionVariables.set('eventStartAt', event.startTime);",
+                  "    if (event.endTime) pm.collectionVariables.set('eventEndAt', event.endTime);",
+                  "    if (Number.isInteger(event.scheduleVersion)) pm.collectionVariables.set('eventScheduleVersion', event.scheduleVersion);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{ownerAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}/restore",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}",
+                "restore"
+              ]
+            },
+            "description": "Restores the test event from the recycle bin within the recovery window."
+          },
+          "response": []
+        },
+        {
+          "name": "Log out invitee",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 204', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([204]);",
+                  "});",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    pm.collectionVariables.unset('guestAccessToken');",
+                  "    pm.collectionVariables.unset('guestRefreshToken');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "refresh_token={{guestRefreshToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/logout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "logout"
+              ]
+            },
+            "description": "Revokes this session. Run after you finish testing with this account."
+          },
+          "response": []
+        },
+        {
+          "name": "Log out organizer",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 204', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([204]);",
+                  "});",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    pm.collectionVariables.unset('ownerAccessToken');",
+                  "    pm.collectionVariables.unset('ownerRefreshToken');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "refresh_token={{ownerRefreshToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/logout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "logout"
+              ]
+            },
+            "description": "Revokes this session. Run after you finish testing with this account."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "07 · Google sign-in (optional)",
+      "description": "This flow requires GOOGLE_CLIENT_ID on the backend and a real Google ID token. Obtain it using the client ID and nonce returned by the first request.",
+      "item": [
+        {
+          "name": "Create Google sign-in challenge",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});",
+                  "function planoraCookie(name) {",
+                  "    const prefix = name + '=';",
+                  "    const header = pm.response.headers.all().find(({ key, value }) =>",
+                  "        key.toLowerCase() === 'set-cookie' && value.startsWith(prefix));",
+                  "    return header ? header.value.split(';', 1)[0].slice(prefix.length) : '';",
+                  "}",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    const challenge = pm.response.json();",
+                  "    pm.collectionVariables.set('googleClientId', challenge.clientId);",
+                  "    pm.collectionVariables.set('googleNonce', challenge.nonce);",
+                  "    pm.collectionVariables.set('googleNonceCookie', planoraCookie('google_nonce'));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/google/nonce",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "google",
+                "nonce"
+              ]
+            },
+            "description": "Saves the client's public ID, nonce, and signed nonce cookie. Pass the nonce when obtaining an ID token from Google."
+          },
+          "response": []
+        },
+        {
+          "name": "Sign in with Google ID token",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.variables.get('googleIdToken')) throw new Error('Set googleIdToken after getting a real token for this challenge.');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});",
+                  "function planoraCookie(name) {",
+                  "    const prefix = name + '=';",
+                  "    const header = pm.response.headers.all().find(({ key, value }) =>",
+                  "        key.toLowerCase() === 'set-cookie' && value.startsWith(prefix));",
+                  "    return header ? header.value.split(';', 1)[0].slice(prefix.length) : '';",
+                  "}",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    const result = pm.response.json();",
+                  "    pm.collectionVariables.unset('googleNonceCookie');",
+                  "    if (result.requiresSignup) {",
+                  "        pm.collectionVariables.set('googleSignupCookie', planoraCookie('google_signup'));",
+                  "    } else {",
+                  "        const session = pm.response.json();",
+                  "        const access = session.token ? encodeURIComponent(session.token) : planoraCookie('access_token');",
+                  "        const refresh = planoraCookie('refresh_token');",
+                  "        pm.test('Session credentials received', function () {",
+                  "            pm.expect(access).to.be.a('string').and.not.empty;",
+                  "            pm.expect(refresh).to.be.a('string').and.not.empty;",
+                  "        });",
+                  "        pm.collectionVariables.set('googleAccessToken', access);",
+                  "        pm.collectionVariables.set('googleRefreshToken', refresh);",
+                  "    }",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "google_nonce={{googleNonceCookie}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"idToken\": \"{{googleIdTokenEscaped}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/auth/google/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "google",
+                "login"
+              ]
+            },
+            "description": "Use a fresh Google ID token for the saved nonce. A new Google user receives a signed signup cookie."
+          },
+          "response": []
+        },
+        {
+          "name": "Finish Google signup",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});",
+                  "function planoraCookie(name) {",
+                  "    const prefix = name + '=';",
+                  "    const header = pm.response.headers.all().find(({ key, value }) =>",
+                  "        key.toLowerCase() === 'set-cookie' && value.startsWith(prefix));",
+                  "    return header ? header.value.split(';', 1)[0].slice(prefix.length) : '';",
+                  "}",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    const session = pm.response.json();",
+                  "    const access = session.token ? encodeURIComponent(session.token) : planoraCookie('access_token');",
+                  "    const refresh = planoraCookie('refresh_token');",
+                  "    pm.test('Session credentials received', function () {",
+                  "        pm.expect(access).to.be.a('string').and.not.empty;",
+                  "        pm.expect(refresh).to.be.a('string').and.not.empty;",
+                  "    });",
+                  "    pm.collectionVariables.set('googleAccessToken', access);",
+                  "    pm.collectionVariables.set('googleRefreshToken', refresh);",
+                  "}",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "    pm.collectionVariables.unset('googleSignupCookie');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "google_signup={{googleSignupCookie}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"{{googleFullNameEscaped}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/auth/google/register",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "google",
+                "register"
+              ]
+            },
+            "description": "Run only when Google sign-in returned requiresSignup. Saves the Google account’s session cookies."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Google account profile",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "access_token={{googleAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "me"
+              ]
+            },
+            "description": "Uses the session saved by Google sign-in or registration."
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}
