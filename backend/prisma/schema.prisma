@@ -37,13 +37,15 @@ model User {
   googleSub    String?      @unique
   createdAt    DateTime     @default(now()) @db.Timestamptz
 
-  sessions            Session[]
-  events              Event[]
-  receivedInvitations EventInvitation[]
-  eventMemberships    EventMember[]
-  eventAlerts         EventAlert[]
-  reminders           Reminder[]
-  notifications       Notification[]
+  sessions              Session[]
+  events                Event[]
+  receivedInvitations   EventInvitation[]
+  eventMemberships      EventMember[]
+  eventAlerts           EventAlert[]
+  reminders             Reminder[]
+  notifications         Notification[]
+  sentChatMessages      EventChatMessage[]
+  chatMessageRecipients EventChatMessageRecipient[]
 }
 
 model Event {
@@ -68,6 +70,7 @@ model Event {
   scheduleRevisions EventScheduleRevision[]
   alerts            EventAlert[]
   notifications     Notification[]
+  chatMessages      EventChatMessage[]
 
   @@index([ownerId, startTime])
   @@index([ownerId, deletedAt])
@@ -119,6 +122,33 @@ model EventMember {
 
   @@id([eventId, userId])
   @@index([userId, eventId])
+}
+
+model EventChatMessage {
+  id        String   @id @default(uuid()) @db.Uuid
+  eventId   String   @db.Uuid
+  senderId  String   @db.Uuid
+  text      String
+  createdAt DateTime @default(now()) @db.Timestamptz
+
+  event      Event                       @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  sender     User                        @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  recipients EventChatMessageRecipient[]
+
+  @@index([eventId, createdAt, id])
+  @@index([senderId])
+}
+
+/// A recipient recorded at send time for per-account receipts.
+model EventChatMessageRecipient {
+  messageId   String @db.Uuid
+  recipientId String @db.Uuid
+
+  message   EventChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  recipient User             @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, recipientId])
+  @@index([recipientId])
 }
 
 model EventAlert {
