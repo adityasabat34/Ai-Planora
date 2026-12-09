@@ -18,6 +18,10 @@ export class AuthTokensService {
     }
 
     async verifyAccessToken(accessToken: string): Promise<string> {
+        return (await this.verifyAccessTokenClaims(accessToken)).userId;
+    }
+
+    async verifyAccessTokenClaims(accessToken: string) {
         const payload: unknown = await this.jwtService.verifyAsync(accessToken);
 
         if (
@@ -28,7 +32,7 @@ export class AuthTokensService {
             throw new UnauthorizedException('Invalid or expired access token');
         }
 
-        return payload.sub;
+        return { userId: payload.sub, expiresAt: payload.exp * 1000 };
     }
 
 

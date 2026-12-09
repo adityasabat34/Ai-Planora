@@ -4,6 +4,7 @@ import type { CursorPaginationQueryDto } from '../common/dto/cursor-pagination-q
 import type { ScheduleResponseDto } from '../common/dto/schedule-response.dto.js';
 import { InvitationStatus } from '../generated/prisma/client.js';
 import type { CreateEventDto } from './dto/create-event.dto.js';
+import { EventChatGateway } from './event-chat/event-chat.gateway.js';
 import { eventScheduleChanged } from './event-schedule.js';
 import { EventsRepository } from './events.repository.js';
 import type { ListEventsQueryDto } from './dto/list-events-query.dto.js';
@@ -13,7 +14,10 @@ import { EVENT_TRASH_RETENTION_MS } from './events.constants.js';
 
 @Injectable()
 export class EventsService {
-  constructor(private readonly eventsRepository: EventsRepository) { }
+  constructor(
+    private readonly eventsRepository: EventsRepository,
+    private readonly chatGateway: EventChatGateway,
+  ) { }
 
   async remove(ownerId: string, id: string) {
     const now = new Date();
@@ -23,6 +27,7 @@ export class EventsService {
       const deleted = await this.eventsRepository.findRecoverableDeleted(id, ownerId, cutoff, now);
       if (!deleted) throw new NotFoundException('Event not found');
     }
+    this.chatGateway.revokeAccess(id);
   }
 
   listTrash(ownerId: string, query: CursorPaginationQueryDto) {
@@ -98,8 +103,8 @@ export class EventsService {
     return event;
   }
 
-  reconfirm(attendeeId: string, id: string, { status, scheduleVersion }: ScheduleResponseDto) {
-    return this.eventsRepository.withLockedMemberSchedule(id, attendeeId, async (tx, schedule) => {
+  async reconfirm(attendeeId: string, id: string, { status, scheduleVersion }: ScheduleResponseDto) {
+    await this.eventsRepository.withLockedMemberSchedule(id, attendeeId, async (tx, schedule) => {
       if (!schedule) throw new NotFoundException('Event not found');
       if (schedule.scheduleVersion !== scheduleVersion) throw eventScheduleChanged(schedule);
 
@@ -114,6 +119,7 @@ export class EventsService {
         : await this.eventsRepository.removeMembership(tx, id, attendeeId);
       if (result.count === 0) throw new NotFoundException('Event not found');
     });
+    if (status === InvitationStatus.DECLINED) this.chatGateway.revokeAccess(id, attendeeId);
   }
 
   private async findOwnedById(ownerId: string, id: string) {
