@@ -48,4 +48,16 @@ export class EventChatController {
   ) {
     return this.chat.findOne(eventId, messageId, viewerId);
   }
+
+  @Get(':messageId/receipts')
+  @Header('Cache-Control', 'no-store')
+  listReceipts(
+    @Param('eventId', ParseUUIDPipe) eventId: string,
+    @Param('messageId', ParseUUIDPipe) messageId: string,
+    @CurrentUser('id') senderId: string,
+    @Query(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }))
+    query: CursorPaginationQueryDto,
+  ) {
+    return this.chat.listReceipts(eventId, messageId, senderId, query);
+  }
 }

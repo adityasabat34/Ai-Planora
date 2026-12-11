@@ -94,6 +94,8 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
     .get(messagesPath(eventId)).set('Cookie', cookie);
   const messageDetail = (eventId: string, messageId: string, cookie = ownerCookie) => request(app.getHttpServer())
     .get(`${messagesPath(eventId)}/${messageId}`).set('Cookie', cookie);
+  const receipts = (eventId: string, messageId: string, cookie = ownerCookie) => request(app.getHttpServer())
+    .get(`${messagesPath(eventId)}/${messageId}/receipts`).set('Cookie', cookie);
 
   function messageForRecipient(message: Record<string, unknown>) {
     const payload = { ...message };
@@ -128,6 +130,14 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
   const acknowledgeRead = (socket: Socket, eventId: string, messageId: string) =>
     socket.timeout(6000).emitWithAck('chat:ack-read', { eventId, messageId });
   const nextSocketEvent = (socket: Socket, event: string) => new Promise<unknown>(resolve => socket.once(event, resolve));
+
+  function trackReceipts(socket: Socket) {
+    const updates: [string, unknown][] = [];
+    for (const name of ['chat:delivery-receipt', 'chat:read-receipt', 'chat:delivery-status']) {
+      socket.on(name, (payload: unknown) => updates.push([name, payload]));
+    }
+    return updates;
+  }
 
   async function signAccessToken(expiresIn: number, userId: string = attendeeId) {
     const token = await jwt.signAsync({ sub: userId }, { expiresIn });
@@ -417,17 +427,141 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
     expect(await acknowledgeRead(sockets[1], event.id, messageId)).toEqual(result);
   });
 
+  it('shows the sender one receipt per account as delivery and reads arrive from multiple tabs', async () => {
+    const event = await createEvent();
+    const sent = await send(event.id).expect(201);
+    const messageId: string = sent.body.id;
+    const tabs = await Promise.all([connectSocket(attendeeCookie), connectSocket(attendeeCookie)]);
+    for (const tab of tabs) expect(await joinChat(tab, event.id)).toEqual({ ok: true });
+    const delivery = await acknowledgeDelivery(tabs[0], event.id, messageId);
+    expect(delivery).toEqual({ ok: true, deliveredAt: expect.any(String) });
+    const pending = { deliveryStatus: 'PENDING', deliveredAt: null, readAt: null };
+    const delivered = { deliveryStatus: 'DELIVERED', deliveredAt: delivery.deliveredAt, readAt: null };
+    const expected = (readAt: string | null) => [attendeeId, otherMemberId].sort().map(id => ({
+      id, fullName: 'Chat participant', username: id.replaceAll('-', '').slice(0, 30),
+      ...(id === attendeeId ? { ...delivered, readAt } : pending),
+    }));
+    await receipts(event.id, messageId).expect(200, { items: expected(null), nextCursor: null });
+
+    const [first, second] = await Promise.all(tabs.map(tab => acknowledgeRead(tab, event.id, messageId)));
+    expect(first).toEqual({ ok: true, readAt: expect.any(String) });
+    expect(second).toEqual(first);
+    await receipts(event.id, messageId).expect(200, { items: expected(first.readAt), nextCursor: null });
+  });
+
+  it('pages the original recipient list even when one member leaves and another joins', async () => {
+    const event = await createEvent();
+    const sent = await send(event.id).expect(201);
+    const messageId: string = sent.body.id;
+    const [firstId, secondId] = [attendeeId, otherMemberId].sort();
+    const first = await receipts(event.id, messageId).query({ limit: 1 }).expect(200);
+    expect(first.body).toMatchObject({ items: [{ id: firstId }], nextCursor: firstId });
+
+    await request(app.getHttpServer()).put(`/events/${event.id}/reconfirmation`).set('Cookie', attendeeCookie)
+      .send({ status: 'DECLINED', scheduleVersion: event.scheduleVersion }).expect(204);
+    await db.eventMember.create({ data: {
+      eventId: event.id, userId: inviteeId, confirmedScheduleVersion: event.scheduleVersion,
+    } });
+    const next = await receipts(event.id, messageId).query({ limit: 1, cursor: firstId.toUpperCase() }).expect(200);
+    expect(next.body).toMatchObject({ items: [{ id: secondId }], nextCursor: null });
+    const all = await receipts(event.id, messageId).expect(200);
+    expect(all.body.items).toEqual([...first.body.items, ...next.body.items]);
+    const invalid = await receipts(event.id, messageId).query({ cursor: inviteeId }).expect(400);
+    expect(invalid.body.message).toBe('Invalid cursor');
+  });
+
+  it('only exposes receipts to the original sender while they retain access to this event', async () => {
+    const event = await createEvent();
+    const otherEvent = await createEvent();
+    const sent = await send(event.id, attendeeCookie).expect(201);
+    const messageId: string = sent.body.id;
+    await receipts(event.id, messageId, attendeeCookie).expect(200);
+    await receipts(event.id, messageId, ownerCookie).expect(404);
+    await receipts(event.id, messageId, inviteeCookie).expect(404);
+    await receipts(otherEvent.id, messageId, attendeeCookie).expect(404);
+    await receipts(event.id, randomUUID(), attendeeCookie).expect(404);
+
+    await request(app.getHttpServer()).put(`/events/${event.id}/reconfirmation`).set('Cookie', attendeeCookie)
+      .send({ status: 'DECLINED', scheduleVersion: event.scheduleVersion }).expect(204);
+    await receipts(event.id, messageId, attendeeCookie).expect(404);
+  });
+
+  it('pushes each recipient change once to the sender’s watching tabs before everyone has acknowledged', async () => {
+    const event = await createEvent();
+    const otherCookie = `access_token=${(await signAccessToken(60, otherMemberId)).token}`;
+    const [sender, secondTab, recipient, secondDevice, observer] = await Promise.all([
+      connectSocket(ownerCookie), connectSocket(ownerCookie), connectSocket(attendeeCookie),
+      connectSocket(attendeeCookie), connectSocket(otherCookie),
+    ]);
+    const clients = [sender, secondTab, recipient, secondDevice, observer];
+    for (const client of clients) expect(await joinChat(client, event.id)).toEqual({ ok: true });
+    const [firstTabUpdates, secondTabUpdates, ...privateUpdates] = clients.map(trackReceipts);
+    const sent = await send(event.id).expect(201);
+    const messageId: string = sent.body.id;
+
+    const delivered = nextSocketEvent(sender, 'chat:delivery-receipt');
+    const [delivery, retry] = await Promise.all([recipient, secondDevice].map(socket =>
+      acknowledgeDelivery(socket, event.id, messageId)));
+    expect(delivery).toEqual({ ok: true, deliveredAt: expect.any(String) });
+    expect(retry).toEqual(delivery);
+    const update = { eventId: event.id, messageId, recipientId: attendeeId, deliveredAt: delivery.deliveredAt };
+    expect(await delivered).toEqual(update);
+    expect((await messageDetail(event.id, messageId).expect(200)).body.deliveryStatus).toBe('PENDING');
+
+    const read = nextSocketEvent(sender, 'chat:read-receipt');
+    const [seen, duplicate] = await Promise.all([recipient, secondDevice].map(socket =>
+      acknowledgeRead(socket, event.id, messageId)));
+    expect(seen).toEqual({ ok: true, readAt: expect.any(String) });
+    expect(duplicate).toEqual(seen);
+    const readUpdate = { ...update, readAt: seen.readAt };
+    expect(await read).toEqual(readUpdate);
+
+    // A round trip on each socket ensures all earlier packets have arrived before checking for duplicates.
+    await Promise.all(clients.map(client => joinChat(client, event.id)));
+    const expected = [['chat:delivery-receipt', update], ['chat:read-receipt', readUpdate]];
+    expect(firstTabUpdates).toEqual(expected);
+    expect(secondTabUpdates).toEqual(expected);
+    expect(privateUpdates).toEqual([[], [], []]);
+  });
+
+  it('keeps receipts private when the sender has lost access but their socket is still in the room', async () => {
+    const event = await createEvent();
+    const sender = await connectSocket(attendeeCookie);
+    const owner = await connectSocket(ownerCookie);
+    const other = await connectSocket(`access_token=${(await signAccessToken(60, otherMemberId)).token}`);
+    for (const socket of [sender, owner]) expect(await joinChat(socket, event.id)).toEqual({ ok: true });
+    const sent = await send(event.id, attendeeCookie).expect(201);
+    const messageId: string = sent.body.id;
+    const updates = trackReceipts(sender);
+
+    // Simulate the interval between committing membership removal and evicting the sender's sockets.
+    await db.eventMember.delete({ where: { eventId_userId: { eventId: event.id, userId: attendeeId } } });
+    expect(await acknowledgeDelivery(other, event.id, messageId)).toMatchObject({ ok: true });
+    const read = await acknowledgeRead(owner, event.id, messageId);
+    expect(read).toEqual({ ok: true, readAt: expect.any(String) });
+    expect(await joinChat(sender, event.id)).toEqual({ ok: false, code: 'EVENT_CHAT_NOT_FOUND' });
+    expect(updates).toEqual([]);
+    const receipt = await db.eventChatMessageRecipient.findUniqueOrThrow({
+      where: { messageId_recipientId: { messageId, recipientId: ownerId } },
+    });
+    expect(receipt.readAt?.toISOString()).toBe(read.readAt);
+  });
+
   it('uses a read as the final delivery acknowledgment when it arrives first', async () => {
     const event = await createEvent();
     const sender = await connectSocket(ownerCookie);
+    const otherTab = await connectSocket(ownerCookie);
+    const otherEvent = await createEvent();
+    expect(await joinChat(otherTab, otherEvent.id)).toEqual({ ok: true });
+    const otherTabUpdates = trackReceipts(otherTab);
     const attendee = await connectSocket(attendeeCookie);
     const other = await connectSocket(`access_token=${(await signAccessToken(60, otherMemberId)).token}`);
     for (const socket of [sender, attendee]) expect(await joinChat(socket, event.id)).toEqual({ ok: true });
     const sent = await send(event.id).expect(201);
     const messageId: string = sent.body.id;
-    expect(await acknowledgeDelivery(other, event.id, messageId)).toMatchObject({ ok: true });
-    const updates = vi.fn();
-    sender.on('chat:delivery-status', updates);
+    const updates = trackReceipts(sender);
+    const otherDelivery = await acknowledgeDelivery(other, event.id, messageId);
+    expect(otherDelivery).toEqual({ ok: true, deliveredAt: expect.any(String) });
     const delivered = nextSocketEvent(sender, 'chat:delivery-status');
 
     const result = await acknowledgeRead(attendee, event.id, messageId);
@@ -435,8 +569,22 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
     const update = { eventId: event.id, messageId, deliveryStatus: 'DELIVERED' };
     expect(await delivered).toEqual(update);
     expect(await acknowledgeDelivery(attendee, event.id, messageId)).toEqual({ ok: true, deliveredAt: result.readAt });
+    expect(await acknowledgeRead(attendee, event.id, messageId)).toEqual(result);
     expect((await messageDetail(event.id, messageId).expect(200)).body.deliveryStatus).toBe('DELIVERED');
-    expect(updates).toHaveBeenCalledExactlyOnceWith(update);
+    expect(await joinChat(sender, event.id)).toEqual({ ok: true });
+    expect(await joinChat(otherTab, event.id)).toEqual({ ok: true });
+    const receipt = { eventId: event.id, messageId, recipientId: attendeeId, deliveredAt: result.readAt };
+    expect(updates).toEqual([
+      ['chat:delivery-receipt', { eventId: event.id, messageId, recipientId: otherMemberId, deliveredAt: otherDelivery.deliveredAt }],
+      ['chat:delivery-receipt', receipt],
+      ['chat:read-receipt', { ...receipt, readAt: result.readAt }],
+      ['chat:delivery-status', update],
+    ]);
+    expect(otherTabUpdates).toEqual([]);
+    const info = await receipts(event.id, messageId).expect(200);
+    expect(info.body.items).toContainEqual(expect.objectContaining({
+      id: attendeeId, deliveredAt: result.readAt, readAt: result.readAt,
+    }));
   });
 
   it('shows delivery status only to the sender and marks delivery after every original recipient acknowledges', async () => {
@@ -669,6 +817,7 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
 
   it('removes joined sockets when the organizer deletes the event', async () => {
     const event = await createEvent();
+    const sent = await send(event.id).expect(201);
     const socket = await connectSocket(attendeeCookie);
     expect(await joinChat(socket, event.id)).toEqual({ ok: true });
     const revoked = nextSocketEvent(socket, 'chat:access-revoked');
@@ -676,6 +825,7 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
     expect(await revoked).toEqual({ eventId: event.id });
     expect(await joinChat(socket, event.id)).toEqual({ ok: false, code: 'EVENT_CHAT_NOT_FOUND' });
     await history(event.id, attendeeCookie).expect(404);
+    await receipts(event.id, sent.body.id).expect(404);
   });
 
   it('pages tied timestamps in a closed chat and rejects a cursor from another event', async () => {
@@ -691,6 +841,7 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
     expect(first.body).toMatchObject({ items: ids.slice(0, 2).map(id => ({ id })), nextCursor: ids[1] });
     const second = await history(event.id).query({ limit: 2, cursor: first.body.nextCursor }).expect(200);
     expect(second.body).toMatchObject({ items: ids.slice(2).map(id => ({ id })), nextCursor: null });
+    await receipts(event.id, ids[0]).expect(200, { items: [], nextCursor: null });
     await history(event.id).query({ cursor: foreign.body.id }).expect(400);
     await request(app.getHttpServer()).get(`${messagesPath(event.id)}/${foreign.body.id}`)
       .set('Cookie', ownerCookie).expect(404);

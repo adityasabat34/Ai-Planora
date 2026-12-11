@@ -3,9 +3,20 @@ import { PrismaService } from '../../database/prisma.service.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { lockChatEvent, visibleEventWhere } from '../event-access.js';
 
-export type DeliveredChatMessage = { id: string; eventId: string; senderId: string };
 export type ChatReceiptKind = 'delivery' | 'read';
-export type ChatReceipt = { deliveredAt: Date; readAt: Date | null; completedMessage: DeliveredChatMessage | null };
+export type ChatReceipt = {
+  deliveredAt: Date;
+  readAt: Date | null;
+  senderUpdate: {
+    eventId: string;
+    messageId: string;
+    senderId: string;
+    recipientId: string;
+    firstDelivery: boolean;
+    firstRead: boolean;
+    completedDelivery: boolean;
+  } | null;
+};
 
 @Injectable()
 export class EventChatDeliveryService {
@@ -39,25 +50,32 @@ export class EventChatDeliveryService {
       const acknowledgedAt = new Date();
       const deliveredAt = receipt.deliveredAt ?? acknowledgedAt;
       const readAt = firstRead ? acknowledgedAt : receipt.readAt;
-      if (firstDelivery || firstRead) {
-        await tx.eventChatMessageRecipient.update({
-          where,
-          data: { ...(firstDelivery && { deliveredAt }), ...(firstRead && { readAt }) },
-          select: { messageId: true },
-        });
-      }
+      if (!firstDelivery && !firstRead) return { deliveredAt, readAt, senderUpdate: null };
 
-      const completedMessage = firstDelivery
-        ? await tx.eventChatMessage.findUnique({
-          where: {
-            id: lockedMessage.id,
-            event: visibleEventWhere(lockedMessage.senderId),
-            recipients: { none: { deliveredAt: null } },
-          },
-          select: { id: true, eventId: true, senderId: true },
-        })
-        : null;
-      return { deliveredAt, readAt, completedMessage };
+      await tx.eventChatMessageRecipient.update({
+        where,
+        data: { ...(firstDelivery && { deliveredAt }), ...(firstRead && { readAt }) },
+        select: { messageId: true },
+      });
+
+      // Keep the recipient's acknowledgment even if the sender has since lost access.
+      const senderEvent = await tx.event.findUnique({
+        where: { id: event.id, ...visibleEventWhere(lockedMessage.senderId) },
+        select: { id: true },
+      });
+      if (!senderEvent) return { deliveredAt, readAt, senderUpdate: null };
+
+      const completedDelivery = firstDelivery && await tx.eventChatMessageRecipient.findFirst({
+        where: { messageId: lockedMessage.id, deliveredAt: null },
+        select: { recipientId: true },
+      }) === null;
+      return {
+        deliveredAt, readAt,
+        senderUpdate: {
+          eventId: event.id, messageId: lockedMessage.id, senderId: lockedMessage.senderId, recipientId,
+          firstDelivery, firstRead, completedDelivery,
+        },
+      };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 }

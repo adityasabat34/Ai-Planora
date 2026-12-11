@@ -14,9 +14,7 @@ import { UsersService } from '../../users/users.service.js';
 import {
   eventChatParticipantIds, eventChatParticipantsSelect, lockChatEvent, visibleEventWhere, visibleGroupEventWhere,
 } from '../event-access.js';
-import {
-  EventChatDeliveryService, type ChatReceipt, type ChatReceiptKind, type DeliveredChatMessage,
-} from './event-chat-delivery.service.js';
+import { EventChatDeliveryService, type ChatReceipt, type ChatReceiptKind } from './event-chat-delivery.service.js';
 import type { ChatMessageResponse, MessageDeliveryStatus, SavedChatMessage } from './event-chat-message.js';
 
 type RoomResult = { ok: true } | {
@@ -46,8 +44,11 @@ type ClientEvents = {
   'chat:ack-read': ReceiptRequest<ReadAcknowledgmentResult>;
 };
 type PresenceUpdate = { eventId: string; userId: string; online: boolean };
+type DeliveryReceiptUpdate = { eventId: string; messageId: string; recipientId: string; deliveredAt: string };
 type ServerEvents = {
   'chat:message': (message: Omit<ChatMessageResponse, 'createdAt'> & { createdAt: string }) => void;
+  'chat:delivery-receipt': (update: DeliveryReceiptUpdate) => void;
+  'chat:read-receipt': (update: DeliveryReceiptUpdate & { readAt: string }) => void;
   'chat:delivery-status': (update: { eventId: string; messageId: string; deliveryStatus: 'DELIVERED' }) => void;
   'chat:access-revoked': (payload: { eventId: string }) => void;
   'chat:presence-snapshot': (payload: { eventId: string; onlineUserIds: string[] }) => void;
@@ -292,7 +293,7 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
     try {
       const receipt = await this.delivery.acknowledge(eventId, messageId, socket.data.userId, kind);
       if (!receipt) return { ok: false, code: 'MESSAGE_NOT_FOUND' };
-      if (receipt.completedMessage) this.broadcastDeliveryStatus(receipt.completedMessage);
+      this.broadcastReceipt(receipt);
       return { ok: true, receipt };
     } catch {
       this.logger.warn(`Unable to save chat ${kind} acknowledgment`);
@@ -300,17 +301,25 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
     }
   }
 
-  private broadcastDeliveryStatus({ id: messageId, eventId, senderId }: DeliveredChatMessage) {
+  private broadcastReceipt({ deliveredAt, readAt, senderUpdate }: ChatReceipt) {
+    if (!senderUpdate) return;
+    const { eventId, messageId, senderId, recipientId, firstDelivery, firstRead, completedDelivery } = senderUpdate;
     const now = Date.now();
-    const socketIds = this.socketsInRoom(roomName(eventId))
-      .filter(socket => socket.data.userId === senderId && this.hasUnexpiredAuth(socket, now))
+    const room = roomName(eventId);
+    // Only the sender's authenticated tabs currently watching this event can see receipts.
+    const socketIds = this.socketsInRoom(accountRoomName(senderId))
+      .filter(socket => socket.rooms.has(room) && this.hasUnexpiredAuth(socket, now))
       .map(({ id }) => id);
     if (socketIds.length === 0) return;
 
     try {
-      this.namespace?.to(socketIds).emit('chat:delivery-status', { eventId, messageId, deliveryStatus: 'DELIVERED' });
+      const sender = this.namespace?.to(socketIds);
+      const update = { eventId, messageId, recipientId, deliveredAt: deliveredAt.toISOString() };
+      if (firstDelivery) sender?.emit('chat:delivery-receipt', update);
+      if (firstRead && readAt) sender?.emit('chat:read-receipt', { ...update, readAt: readAt.toISOString() });
+      if (completedDelivery) sender?.emit('chat:delivery-status', { eventId, messageId, deliveryStatus: 'DELIVERED' });
     } catch {
-      this.logger.warn(`Unable to broadcast delivery status for chat message ${messageId}`);
+      this.logger.warn(`Unable to broadcast receipts for chat message ${messageId}`);
     }
   }
 

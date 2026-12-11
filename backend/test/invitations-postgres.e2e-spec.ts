@@ -7,6 +7,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import type { Job } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
+import { DatabaseModule } from '../src/database/database.module.js';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { EventsModule } from '../src/events/events.module.js';
 import { NotificationEventType, PrismaClient, type EventInvitation } from '../src/generated/prisma/client.js';
@@ -97,7 +98,9 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
 
   beforeAll(async () => {
     db = new PrismaClient({ adapter: new PrismaPg({ connectionString: testDatabaseUrl, options: '-c timezone=Asia/Kolkata' }) });
-    const module = await Test.createTestingModule({ imports: [EventsModule, InvitationsModule], providers: [NotificationsProcessor] })
+    const module = await Test.createTestingModule({
+      imports: [DatabaseModule, EventsModule, InvitationsModule], providers: [NotificationsProcessor],
+    })
       .overrideProvider(PrismaService).useValue(db)
       .overrideProvider(MailTransport).useValue(mailbox)
       .overrideProvider(ConfigService).useValue(new ConfigService({

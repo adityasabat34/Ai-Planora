@@ -6,7 +6,9 @@ import { Prisma } from '../../generated/prisma/client.js';
 import {
   eventChatParticipantIds, eventChatParticipantsSelect, lockChatEvent, visibleEventWhere, visibleGroupEventWhere,
 } from '../event-access.js';
-import { messageDeliveryStatus, messageForViewer, messageSelect, messageSelectForViewer } from './event-chat-message.js';
+import {
+  chatParticipantSelect, messageDeliveryStatus, messageForViewer, messageSelect, messageSelectForViewer,
+} from './event-chat-message.js';
 import { EventChatGateway } from './event-chat.gateway.js';
 
 @Injectable()
@@ -75,5 +77,28 @@ export class EventChatService {
     });
     if (!message) throw new NotFoundException('Message not found');
     return messageForViewer(message, viewerId);
+  }
+
+  listReceipts(eventId: string, messageId: string, senderId: string, query: CursorPaginationQueryDto) {
+    // Prisma can load relations separately. Keep sender access and this receipt page on one snapshot.
+    return this.prisma.$transaction(tx => paginateByCursor(query, async (take, cursor) => {
+      const message = await tx.eventChatMessage.findUnique({
+        where: { id: messageId, eventId, senderId, event: visibleEventWhere(senderId) },
+        select: {
+          recipients: {
+            // Include the cursor row so paginateByCursor can verify it belongs to this message.
+            ...(cursor && { where: { recipientId: { gte: cursor } } }),
+            orderBy: { recipientId: 'asc' },
+            take,
+            select: { recipient: { select: chatParticipantSelect }, deliveredAt: true, readAt: true },
+          },
+        },
+      });
+      if (!message) throw new NotFoundException('Message not found');
+
+      return message.recipients.map(({ recipient, deliveredAt, readAt }) => ({
+        ...recipient, deliveryStatus: messageDeliveryStatus(deliveredAt === null), deliveredAt, readAt,
+      }));
+    }), { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 }

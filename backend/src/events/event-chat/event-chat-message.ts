@@ -1,11 +1,13 @@
 import type { Prisma } from '../../generated/prisma/client.js';
 
+export const chatParticipantSelect = { id: true, fullName: true, username: true } satisfies Prisma.UserSelect;
+
 export const messageSelect = {
   id: true,
   eventId: true,
   text: true,
   createdAt: true,
-  sender: { select: { id: true, fullName: true, username: true } },
+  sender: { select: chatParticipantSelect },
 } satisfies Prisma.EventChatMessageSelect;
 
 export type SavedChatMessage = Prisma.EventChatMessageGetPayload<{ select: typeof messageSelect }>;

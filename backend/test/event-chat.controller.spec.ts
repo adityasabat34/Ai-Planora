@@ -27,6 +27,7 @@ describe('Event chat API', () => {
     sender: { id: user.id, fullName: user.fullName, username: user.username },
   };
   const path = `/events/${eventId}/messages`;
+  const receiptsPath = `${path}/${message.id}/receipts`;
   const findUser = vi.fn<() => Promise<PublicUser | null>>();
   const lockEvent = vi.fn<() => Promise<{ id: string }[]>>();
   const findEvent = vi.fn<(args: Prisma.EventFindUniqueArgs) => Promise<unknown>>();
@@ -34,9 +35,13 @@ describe('Event chat API', () => {
   const findMessage = vi.fn<
     (args: Prisma.EventChatMessageFindUniqueArgs) => Promise<(typeof message & { recipients: { recipientId: string }[] }) | null>
   >();
+  const findReceiptPage = vi.fn<(args: Prisma.EventChatMessageFindUniqueArgs) => Promise<unknown>>();
 
   beforeAll(async () => {
-    const tx = { $queryRaw: lockEvent, event: { findUnique: findEvent }, eventChatMessage: { create: createMessage } };
+    const tx = {
+      $queryRaw: lockEvent, event: { findUnique: findEvent },
+      eventChatMessage: { create: createMessage, findUnique: findReceiptPage },
+    };
     const module = await Test.createTestingModule({ imports: [EventsModule] })
       .overrideProvider(PrismaService).useValue({
         user: { findUnique: findUser },
@@ -114,5 +119,54 @@ describe('Event chat API', () => {
         event: { OR: [{ ownerId: user.id }, { members: { some: { userId: user.id } } }], deletedAt: null },
       },
     }));
+  });
+
+  it('lists only the sender’s original recipients with a bounded page and public account fields', async () => {
+    const recipient = { id: ownerId, fullName: 'Chat organizer', username: 'organizer' };
+    const deliveredAt = new Date('2026-12-07T10:01:00Z');
+    findReceiptPage.mockResolvedValue({ recipients: [{ recipient, deliveredAt, readAt: null }] });
+
+    const response = await request(app.getHttpServer()).get(receiptsPath).set('Cookie', cookie)
+      .expect(200).expect('Cache-Control', 'no-store');
+    expect(response.body).toEqual({
+      items: [{ ...recipient, deliveryStatus: 'DELIVERED', deliveredAt: deliveredAt.toISOString(), readAt: null }],
+      nextCursor: null,
+    });
+    expect(findReceiptPage).toHaveBeenCalledExactlyOnceWith({
+      where: {
+        id: message.id, eventId, senderId: user.id,
+        event: { OR: [{ ownerId: user.id }, { members: { some: { userId: user.id } } }], deletedAt: null },
+      },
+      select: {
+        recipients: {
+          orderBy: { recipientId: 'asc' }, take: 21,
+          select: { recipient: { select: { id: true, fullName: true, username: true } }, deliveredAt: true, readAt: true },
+        },
+      },
+    });
+  });
+
+  it('distinguishes an empty receipt list from an inaccessible message even with a cursor', async () => {
+    findReceiptPage.mockResolvedValueOnce({ recipients: [] }).mockResolvedValueOnce(null);
+    const get = () => request(app.getHttpServer()).get(receiptsPath).set('Cookie', cookie);
+    await get().expect(200, { items: [], nextCursor: null });
+    const missing = await get().query({ cursor: ownerId }).expect(404);
+    expect(missing.body.message).toBe('Message not found');
+  });
+
+  it('requires authentication and a completed username to view receipts', async () => {
+    await request(app.getHttpServer()).get(receiptsPath).expect(401);
+    findUser.mockResolvedValue({ ...user, username: null });
+    await request(app.getHttpServer()).get(receiptsPath).set('Cookie', cookie).expect(403);
+    expect(findReceiptPage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    receiptsPath.replace(eventId, 'invalid'), receiptsPath.replace(message.id, 'invalid'),
+    `${receiptsPath}?limit=0`, `${receiptsPath}?limit=101`, `${receiptsPath}?cursor=invalid`,
+    `${receiptsPath}?senderId=${ownerId}`,
+  ])('rejects invalid receipt input before querying the message (%s)', async url => {
+    await request(app.getHttpServer()).get(url).set('Cookie', cookie).expect(400);
+    expect(findReceiptPage).not.toHaveBeenCalled();
   });
 });
