@@ -21,6 +21,17 @@ export function visibleGroupEventWhere(eventId: string, viewerId: string): Prism
   };
 }
 
+export const eventChatParticipantsSelect = {
+  ownerId: true,
+  members: { select: { userId: true } },
+} satisfies Prisma.EventSelect;
+
+export function eventChatParticipantIds(
+  { ownerId, members }: Prisma.EventGetPayload<{ select: typeof eventChatParticipantsSelect }>,
+) {
+  return new Set([ownerId, ...members.map(({ userId }) => userId)]);
+}
+
 export async function lockChatEvent(tx: Prisma.TransactionClient, eventId: string) {
   // Take a shared lock on the same event row used by schedule and membership writers.
   const [event] = await tx.$queryRaw<{ id: string }[]>`

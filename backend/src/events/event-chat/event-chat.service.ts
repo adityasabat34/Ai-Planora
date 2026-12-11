@@ -3,8 +3,10 @@ import { paginateByCursor } from '../../common/cursor-pagination.js';
 import type { CursorPaginationQueryDto } from '../../common/dto/cursor-pagination-query.dto.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { Prisma } from '../../generated/prisma/client.js';
-import { lockChatEvent, visibleEventWhere, visibleGroupEventWhere } from '../event-access.js';
-import { messageSelect } from './event-chat-message.js';
+import {
+  eventChatParticipantIds, eventChatParticipantsSelect, lockChatEvent, visibleEventWhere, visibleGroupEventWhere,
+} from '../event-access.js';
+import { messageDeliveryStatus, messageForViewer, messageSelect, messageSelectForViewer } from './event-chat-message.js';
 import { EventChatGateway } from './event-chat.gateway.js';
 
 @Injectable()
@@ -19,7 +21,7 @@ export class EventChatService {
 
       const event = await tx.event.findUnique({
         where: visibleGroupEventWhere(lockedEvent.id, senderId),
-        select: { endTime: true, ownerId: true, members: { select: { userId: true } } },
+        select: { endTime: true, ...eventChatParticipantsSelect },
       });
       if (!event) throw new NotFoundException('Event chat not found');
 
@@ -27,7 +29,7 @@ export class EventChatService {
       if (event.endTime <= createdAt) throw new ConflictException('Event chat is read-only after the event ends');
 
       //if i send the message then i will be remove from the recipient list so that i can see my own message and other will stay in the recipient list for single and double tick
-      const recipientIds = new Set([event.ownerId, ...event.members.map(({ userId }) => userId)]);
+      const recipientIds = eventChatParticipantIds(event);
       recipientIds.delete(senderId.toLowerCase());
 
       const message = await tx.eventChatMessage.create({
@@ -42,8 +44,9 @@ export class EventChatService {
       });
       return { message, recipientIds };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
-    this.gateway.broadcastSavedMessage(message, recipientIds);
-    return message;
+    const deliveryStatus = messageDeliveryStatus(recipientIds.size > 0);
+    this.gateway.broadcastSavedMessage(message, recipientIds, deliveryStatus);
+    return { ...message, deliveryStatus };
   }
 
   list(eventId: string, viewerId: string, query: CursorPaginationQueryDto) {
@@ -56,21 +59,21 @@ export class EventChatService {
             orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             take,
             ...(cursor && { cursor: { id: cursor } }),
-            select: messageSelect,
+            select: messageSelectForViewer(viewerId),
           },
         },
       });
       if (!event) throw new NotFoundException('Event chat not found');
-      return event.chatMessages;
+      return event.chatMessages.map(message => messageForViewer(message, viewerId));
     }), { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 
   async findOne(eventId: string, messageId: string, viewerId: string) {
     const message = await this.prisma.eventChatMessage.findUnique({
       where: { id: messageId, eventId, event: visibleEventWhere(viewerId) },
-      select: messageSelect,
+      select: messageSelectForViewer(viewerId),
     });
     if (!message) throw new NotFoundException('Message not found');
-    return message;
+    return messageForViewer(message, viewerId);
   }
 }

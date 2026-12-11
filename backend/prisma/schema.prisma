@@ -141,8 +141,12 @@ model EventChatMessage {
 
 /// A recipient recorded at send time for per-account receipts.
 model EventChatMessageRecipient {
-  messageId   String @db.Uuid
-  recipientId String @db.Uuid
+  messageId   String    @db.Uuid
+  recipientId String    @db.Uuid
+  /// Null until a client for this recipient account confirms delivery.
+  deliveredAt DateTime? @db.Timestamptz
+  /// Null until a client for this recipient account displays the text in its active chat.
+  readAt      DateTime? @db.Timestamptz
 
   message   EventChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
   recipient User             @relation(fields: [recipientId], references: [id], onDelete: Cascade)

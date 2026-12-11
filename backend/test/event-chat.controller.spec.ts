@@ -31,7 +31,9 @@ describe('Event chat API', () => {
   const lockEvent = vi.fn<() => Promise<{ id: string }[]>>();
   const findEvent = vi.fn<(args: Prisma.EventFindUniqueArgs) => Promise<unknown>>();
   const createMessage = vi.fn<(args: Prisma.EventChatMessageCreateArgs) => Promise<typeof message>>();
-  const findMessage = vi.fn<(args: Prisma.EventChatMessageFindUniqueArgs) => Promise<typeof message | null>>();
+  const findMessage = vi.fn<
+    (args: Prisma.EventChatMessageFindUniqueArgs) => Promise<(typeof message & { recipients: { recipientId: string }[] }) | null>
+  >();
 
   beforeAll(async () => {
     const tx = { $queryRaw: lockEvent, event: { findUnique: findEvent }, eventChatMessage: { create: createMessage } };
@@ -68,7 +70,7 @@ describe('Event chat API', () => {
 
     const response = await send({ text: message.text }).expect(201)
       .expect('Location', `${path}/${message.id}`).expect('Cache-Control', 'no-store');
-    expect(response.body).toEqual({ ...message, createdAt: message.createdAt.toISOString() });
+    expect(response.body).toEqual({ ...message, createdAt: message.createdAt.toISOString(), deliveryStatus: 'PENDING' });
     expect(createMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       data: {
         eventId, senderId: user.id, text: message.text, createdAt: expect.any(Date),
@@ -101,9 +103,10 @@ describe('Event chat API', () => {
   });
 
   it('scopes a single message to the requested event and its current participants', async () => {
-    findMessage.mockResolvedValueOnce(message).mockResolvedValueOnce(null);
+    findMessage.mockResolvedValueOnce({ ...message, recipients: [{ recipientId: ownerId }] }).mockResolvedValueOnce(null);
     const get = () => request(app.getHttpServer()).get(`${path}/${message.id}`).set('Cookie', cookie);
-    await get().expect(200).expect('Cache-Control', 'no-store');
+    const response = await get().expect(200).expect('Cache-Control', 'no-store');
+    expect(response.body).toEqual({ ...message, createdAt: message.createdAt.toISOString(), deliveryStatus: 'PENDING' });
     await get().expect(404);
     expect(findMessage).toHaveBeenCalledWith(expect.objectContaining({
       where: {

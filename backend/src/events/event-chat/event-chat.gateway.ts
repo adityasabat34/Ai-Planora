@@ -11,22 +11,47 @@ import { AuthTokensService } from '../../auth/auth.tokens.service.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { UsersService } from '../../users/users.service.js';
-import { lockChatEvent, visibleGroupEventWhere } from '../event-access.js';
-import type { SavedChatMessage } from './event-chat-message.js';
+import {
+  eventChatParticipantIds, eventChatParticipantsSelect, lockChatEvent, visibleEventWhere, visibleGroupEventWhere,
+} from '../event-access.js';
+import {
+  EventChatDeliveryService, type ChatReceipt, type ChatReceiptKind, type DeliveredChatMessage,
+} from './event-chat-delivery.service.js';
+import type { ChatMessageResponse, MessageDeliveryStatus, SavedChatMessage } from './event-chat-message.js';
 
 type RoomResult = { ok: true } | {
   ok: false;
   code: 'INVALID_EVENT_ID' | 'EVENT_CHAT_NOT_FOUND' | 'JOIN_CANCELLED' | 'CHAT_UNAVAILABLE';
 };
 
+type AuthRenewalResult = { ok: true; expiresAt: number } | {
+  ok: false;
+  code: 'INVALID_ACCESS_TOKEN' | 'AUTH_EXPIRED';
+};
+
+type ReceiptFailure = {
+  ok: false;
+  code: 'AUTH_EXPIRED' | 'INVALID_EVENT_ID' | 'INVALID_MESSAGE_ID' | 'CHAT_NOT_JOINED' | 'MESSAGE_NOT_FOUND' | 'CHAT_UNAVAILABLE';
+};
+type DeliveryAcknowledgmentResult = { ok: true; deliveredAt: string } | ReceiptFailure;
+type ReadAcknowledgmentResult = { ok: true; readAt: string } | ReceiptFailure;
+
 type RoomRequest = (body: { eventId: string }, acknowledge: (result: RoomResult) => void) => void;
+type ReceiptRequest<TResult> = (body: { eventId: string; messageId: string }, acknowledge: (result: TResult) => void) => void;
 type ClientEvents = {
   'chat:join': RoomRequest;
   'chat:leave': RoomRequest;
+  'chat:renew-auth': (body: { accessToken: string }, acknowledge: (result: AuthRenewalResult) => void) => void;
+  'chat:ack-delivery': ReceiptRequest<DeliveryAcknowledgmentResult>;
+  'chat:ack-read': ReceiptRequest<ReadAcknowledgmentResult>;
 };
+type PresenceUpdate = { eventId: string; userId: string; online: boolean };
 type ServerEvents = {
-  'chat:message': (message: Omit<SavedChatMessage, 'createdAt'> & { createdAt: string }) => void;
+  'chat:message': (message: Omit<ChatMessageResponse, 'createdAt'> & { createdAt: string }) => void;
+  'chat:delivery-status': (update: { eventId: string; messageId: string; deliveryStatus: 'DELIVERED' }) => void;
   'chat:access-revoked': (payload: { eventId: string }) => void;
+  'chat:presence-snapshot': (payload: { eventId: string; onlineUserIds: string[] }) => void;
+  'chat:presence': (payload: PresenceUpdate) => void;
 };
 type ConnectionData = {
   userId: string;
@@ -36,31 +61,69 @@ type ConnectionData = {
 type ChatSocket = Socket<ClientEvents, ServerEvents, Record<never, never>, ConnectionData>;
 type ChatNamespace = Namespace<ClientEvents, ServerEvents, Record<never, never>, ConnectionData>;
 
+const EVENT_ROOM_PREFIX = 'event:';
+
+// Build an event:<id> room name for sockets watching the same event.
 function roomName(eventId: string) {
-  return `event:${eventId.toLowerCase()}`;
+  return `${EVENT_ROOM_PREFIX}${eventId.toLowerCase()}`;
+}
+
+// Build an account:<id> room name for one account's connected tabs and devices.
+function accountRoomName(userId: string) {
+  return `account:${userId}`;
 }
 
 @WebSocketGateway({ namespace: '/event-chat', transports: ['websocket'] })
 export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGatewayConnection<ChatSocket> {
   private readonly logger = new Logger(EventChatGateway.name);
   private readonly frontendOrigin: string | undefined;
+  private readonly maxConnectionsPerAccount: number;
+  private readonly pendingConnections = new Map<string, Map<string, () => void>>();
+  private readonly authExpiryTimers = new WeakMap<ChatSocket, NodeJS.Timeout>();
+  private readonly watchedEventIds = new Set<string>();
+  private readonly pendingPresenceUpdates = new Map<string, symbol>();
   private namespace?: ChatNamespace;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly authTokens: AuthTokensService,
     private readonly users: UsersService,
+    private readonly delivery: EventChatDeliveryService,
     config: ConfigService,
   ) {
     const frontendUrl = config.get<string>('FRONTEND_INVITATION_URL');
     this.frontendOrigin = frontendUrl && URL.canParse(frontendUrl) ? new URL(frontendUrl).origin : undefined;
+    this.maxConnectionsPerAccount = Number(config.get<string>('EVENT_CHAT_MAX_CONNECTIONS_PER_ACCOUNT') ?? '3');
+    if (!Number.isSafeInteger(this.maxConnectionsPerAccount) || this.maxConnectionsPerAccount < 1) {
+      throw new Error('EVENT_CHAT_MAX_CONNECTIONS_PER_ACCOUNT must be a positive integer');
+    }
   }
 
+  //	Sets up authentication before a client can connect and tracks which event rooms are being watched.
   afterInit(namespace: ChatNamespace) {
     this.namespace = namespace;
+
+    //It listens for rooms being created and deleted. When the first socket joins an event room, its event ID goes into watchedEventIds. When the last socket leaves, that ID comes out. This lets the gateway look up presence only for chats someone is currently watching.
+    namespace.adapter.on('create-room', (room: string) => {
+      if (room.startsWith(EVENT_ROOM_PREFIX)) this.watchedEventIds.add(room.slice(EVENT_ROOM_PREFIX.length));
+    });
+    namespace.adapter.on('delete-room', (room: string) => {
+      if (room.startsWith(EVENT_ROOM_PREFIX)) this.watchedEventIds.delete(room.slice(EVENT_ROOM_PREFIX.length));
+    });
+
     namespace.use((socket, next) => {
       void this.authenticate(socket).then(
         account => {
+          if (socket.conn.readyState !== 'open' || account.expiresAt <= Date.now()) {
+            next(new Error('Unauthorized'));
+            return;
+          }
+          if (!this.tryReserveConnection(socket, account.userId)) {
+            next(Object.assign(new Error('Connection limit reached. Close a Planora tab or disconnect a device.'), {
+              data: { code: 'CONNECTION_LIMIT_REACHED' },
+            }));
+            return;
+          }
           socket.data = { ...account, pendingJoins: new Map() };
           next();
         },
@@ -69,10 +132,58 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
     });
   }
 
+
+  //	Registers the socket under its account, starts its expiry timer, and sets up disconnect cleanup.
   handleConnection(socket: ChatSocket) {
-    const expiry = setTimeout(() => socket.disconnect(), Math.max(0, socket.data.expiresAt - Date.now()));
-    expiry.unref();
-    socket.once('disconnect', () => clearTimeout(expiry));
+    const { userId } = socket.data;
+    const releaseReservation = this.pendingConnections.get(userId)?.get(socket.id);
+    if (!releaseReservation || !this.hasUnexpiredAuth(socket)) {
+      releaseReservation?.();
+      socket.disconnect();
+      return;
+    }
+
+    const room = accountRoomName(userId);
+    const rooms = socket.nsp.adapter.rooms;
+    //Check if this is the user's first connection
+    const firstConnection = !rooms.has(room);
+    socket.once('disconnect', () => {
+      clearTimeout(this.authExpiryTimers.get(socket));
+      this.authExpiryTimers.delete(socket);
+      if (!rooms.has(room)) void this.broadcastPresence(userId, false);
+    });
+    this.scheduleAuthExpiry(socket);
+
+    // Socket.IO joins this room synchronously with its in-memory adapter and removes closed sockets.
+    void socket.join(room);
+    releaseReservation();
+    if (firstConnection) void this.broadcastPresence(userId, true);
+  }
+
+  //Verifies the fresh token belongs to the same account and moves the socket’s deadline forward.
+  @SubscribeMessage('chat:renew-auth')
+  async renewAuth(
+    @ConnectedSocket() socket: ChatSocket,
+    @MessageBody('accessToken') accessToken: unknown,
+  ): Promise<AuthRenewalResult> {
+    if (!this.hasUnexpiredAuth(socket)) return { ok: false, code: 'AUTH_EXPIRED' };
+    if (typeof accessToken !== 'string' || accessToken.length === 0) {
+      return { ok: false, code: 'INVALID_ACCESS_TOKEN' };
+    }
+
+    const claims = await this.authTokens.verifyAccessTokenClaims(accessToken).catch(() => null);
+    const now = Date.now();
+    if (!this.hasUnexpiredAuth(socket, now)) return { ok: false, code: 'AUTH_EXPIRED' };
+    if (!claims || claims.userId.toLowerCase() !== socket.data.userId || claims.expiresAt <= now) {
+      return { ok: false, code: 'INVALID_ACCESS_TOKEN' };
+    }
+
+    // Another renewal may have advanced the deadline during token verification.
+    if (claims.expiresAt > socket.data.expiresAt) {
+      socket.data.expiresAt = claims.expiresAt;
+      this.scheduleAuthExpiry(socket);
+    }
+    return { ok: true, expiresAt: socket.data.expiresAt };
   }
 
   @SubscribeMessage('chat:join')
@@ -84,22 +195,26 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
 
     const room = roomName(eventId);
     const attempt = Symbol();
-    const { pendingJoins, userId, expiresAt } = socket.data;
+    const { pendingJoins, userId } = socket.data;
+    const joinIsCurrent = () => this.hasUnexpiredAuth(socket) && pendingJoins.get(room) === attempt;
     pendingJoins.set(room, attempt);
     try {
       return await this.prisma.$transaction<RoomResult>(async tx => {
         const lockedEvent = await lockChatEvent(tx, eventId);
         if (!lockedEvent) return { ok: false, code: 'EVENT_CHAT_NOT_FOUND' };
         const event = await tx.event.findUnique({
-          where: visibleGroupEventWhere(lockedEvent.id, userId), select: { id: true },
+          where: visibleGroupEventWhere(lockedEvent.id, userId),
+          select: { id: true, ...eventChatParticipantsSelect },
         });
         if (!event) return { ok: false, code: 'EVENT_CHAT_NOT_FOUND' };
-        if (!socket.connected || expiresAt <= Date.now() || pendingJoins.get(room) !== attempt) {
-          return { ok: false, code: 'JOIN_CANCELLED' };
-        }
+        if (!joinIsCurrent()) return { ok: false, code: 'JOIN_CANCELLED' };
 
         // The in-memory room join shares the event lock so a concurrent removal can evict it.
         await socket.join(room);
+        if (!joinIsCurrent() || !socket.rooms.has(room)) return { ok: false, code: 'JOIN_CANCELLED' };
+        const now = Date.now();
+        const onlineUserIds = [...eventChatParticipantIds(event)].filter(id => this.isOnline(id, now));
+        socket.emit('chat:presence-snapshot', { eventId: event.id, onlineUserIds });
         return { ok: true };
       }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
     } catch {
@@ -123,35 +238,175 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
     return { ok: true };
   }
 
-  broadcastSavedMessage(message: SavedChatMessage, recipients: ReadonlySet<string>) {
+  @SubscribeMessage('chat:ack-delivery')
+  async acknowledgeDelivery(
+    @ConnectedSocket() socket: ChatSocket,
+    @MessageBody('eventId') eventId: unknown,
+    @MessageBody('messageId') messageId: unknown,
+  ): Promise<DeliveryAcknowledgmentResult> {
+    const result = await this.recordReceipt(socket, eventId, messageId, 'delivery');
+    if (!result.ok) return result;
+    return { ok: true, deliveredAt: result.receipt.deliveredAt.toISOString() };
+  }
+
+  @SubscribeMessage('chat:ack-read')
+  async acknowledgeRead(
+    @ConnectedSocket() socket: ChatSocket,
+    @MessageBody('eventId') eventId: unknown,
+    @MessageBody('messageId') messageId: unknown,
+  ): Promise<ReadAcknowledgmentResult> {
+    const result = await this.recordReceipt(socket, eventId, messageId, 'read');
+    if (!result.ok) return result;
+    const { readAt } = result.receipt;
+    if (!readAt) return { ok: false, code: 'CHAT_UNAVAILABLE' };
+    return { ok: true, readAt: readAt.toISOString() };
+  }
+
+  broadcastSavedMessage(message: SavedChatMessage, recipients: ReadonlySet<string>, deliveryStatus: MessageDeliveryStatus) {
     const now = Date.now();
-    const socketIds = this.socketsInRoom(roomName(message.eventId))
-      .filter(({ data }) => data.expiresAt > now && (
-        data.userId === message.sender.id || recipients.has(data.userId)
-      ))
-      .map(({ id }) => id);
-    if (socketIds.length === 0) return;
+    const senderSockets: string[] = [];
+    const recipientSockets: string[] = [];
+    for (const socket of this.socketsInRoom(roomName(message.eventId))) {
+      if (!this.hasUnexpiredAuth(socket, now)) continue;
+      if (socket.data.userId === message.sender.id) senderSockets.push(socket.id);
+      else if (recipients.has(socket.data.userId)) recipientSockets.push(socket.id);
+    }
 
     try {
-      this.namespace?.to(socketIds).emit('chat:message', { ...message, createdAt: message.createdAt.toISOString() });
+      const payload = { ...message, createdAt: message.createdAt.toISOString() };
+      if (senderSockets.length > 0) this.namespace?.to(senderSockets).emit('chat:message', { ...payload, deliveryStatus });
+      if (recipientSockets.length > 0) this.namespace?.to(recipientSockets).emit('chat:message', payload);
     } catch {
       this.logger.warn(`Unable to broadcast saved chat message ${message.id}`);
     }
   }
 
+  private async recordReceipt(
+    socket: ChatSocket, eventId: unknown, messageId: unknown, kind: ChatReceiptKind,
+  ): Promise<{ ok: true; receipt: ChatReceipt } | ReceiptFailure> {
+    if (!this.hasUnexpiredAuth(socket)) return { ok: false, code: 'AUTH_EXPIRED' };
+    if (typeof eventId !== 'string' || !isUUID(eventId)) return { ok: false, code: 'INVALID_EVENT_ID' };
+    if (typeof messageId !== 'string' || !isUUID(messageId)) return { ok: false, code: 'INVALID_MESSAGE_ID' };
+    if (kind === 'read' && !socket.rooms.has(roomName(eventId))) return { ok: false, code: 'CHAT_NOT_JOINED' };
+
+    try {
+      const receipt = await this.delivery.acknowledge(eventId, messageId, socket.data.userId, kind);
+      if (!receipt) return { ok: false, code: 'MESSAGE_NOT_FOUND' };
+      if (receipt.completedMessage) this.broadcastDeliveryStatus(receipt.completedMessage);
+      return { ok: true, receipt };
+    } catch {
+      this.logger.warn(`Unable to save chat ${kind} acknowledgment`);
+      return { ok: false, code: 'CHAT_UNAVAILABLE' };
+    }
+  }
+
+  private broadcastDeliveryStatus({ id: messageId, eventId, senderId }: DeliveredChatMessage) {
+    const now = Date.now();
+    const socketIds = this.socketsInRoom(roomName(eventId))
+      .filter(socket => socket.data.userId === senderId && this.hasUnexpiredAuth(socket, now))
+      .map(({ id }) => id);
+    if (socketIds.length === 0) return;
+
+    try {
+      this.namespace?.to(socketIds).emit('chat:delivery-status', { eventId, messageId, deliveryStatus: 'DELIVERED' });
+    } catch {
+      this.logger.warn(`Unable to broadcast delivery status for chat message ${messageId}`);
+    }
+  }
+
   revokeAccess(eventId: string, userId?: string) {
     const room = roomName(eventId);
+    const normalizedEventId = eventId.toLowerCase();
     const accountId = userId?.toLowerCase();
     const socketIds = this.socketsInRoom(room)
       .filter(({ data }) => accountId === undefined || data.userId === accountId)
       .map(({ id }) => id);
-    if (socketIds.length === 0) return;
 
-    const connections = this.namespace?.to(socketIds);
-    connections?.socketsLeave(room);
-    connections?.emit('chat:access-revoked', { eventId: eventId.toLowerCase() });
+    if (socketIds.length > 0) {
+      const connections = this.namespace?.to(socketIds);
+      connections?.socketsLeave(room);
+      connections?.emit('chat:access-revoked', { eventId: normalizedEventId });
+    }
+    if (accountId !== undefined) {
+      this.emitPresence({ eventId: normalizedEventId, userId: accountId, online: false });
+      // Refresh an in-flight lookup that may still include this room in the account's memberships.
+      if (this.pendingPresenceUpdates.delete(accountId)) {
+        void this.broadcastPresence(accountId, this.isOnline(accountId, Date.now()));
+      }
+    }
   }
 
+  // An account is online while at least one of its sockets has time left on its token.
+  private isOnline(userId: string, now: number) {
+    return this.socketsInRoom(accountRoomName(userId)).some(({ data }) => data.expiresAt > now);
+  }
+
+  // Find the watched chats where this account is a participant and share its online status.
+  private async broadcastPresence(userId: string, online: boolean) {
+    if (this.watchedEventIds.size === 0) return;
+    const update = Symbol();
+    this.pendingPresenceUpdates.set(userId, update);
+    try {
+      const events = await this.prisma.event.findMany({
+        where: { id: { in: [...this.watchedEventIds] }, ...visibleEventWhere(userId) },
+        select: { id: true, ...eventChatParticipantsSelect },
+      });
+
+      // A reconnect can finish before the previous membership query returns.
+      if (this.pendingPresenceUpdates.get(userId) !== update || this.isOnline(userId, Date.now()) !== online) return;
+      for (const event of events) {
+        const participants = eventChatParticipantIds(event);
+        if (participants.has(userId)) this.emitPresence({ eventId: event.id, userId, online }, participants);
+      }
+    } catch {
+      this.logger.warn('Unable to broadcast chat presence');
+    } finally {
+      if (this.pendingPresenceUpdates.get(userId) === update) this.pendingPresenceUpdates.delete(userId);
+    }
+  }
+
+  // Send the online or offline update to sockets with access that are watching this event.
+  private emitPresence(update: PresenceUpdate, participants?: ReadonlySet<string>) {
+    const now = Date.now();
+    const socketIds = this.socketsInRoom(roomName(update.eventId))
+      .filter(({ data }) => data.expiresAt > now && (participants === undefined || participants.has(data.userId)))
+      .map(({ id }) => id);
+    if (socketIds.length > 0) this.namespace?.to(socketIds).emit('chat:presence', update);
+  }
+
+  // Check that the socket is connected and its authentication deadline is in the future.
+  private hasUnexpiredAuth(socket: ChatSocket, now = Date.now()) {
+    return socket.connected && socket.data.expiresAt > now;
+  }
+
+  // Set or replace the timer that disconnects this socket when its token expires.
+  private scheduleAuthExpiry(socket: ChatSocket) {
+    clearTimeout(this.authExpiryTimers.get(socket));
+    const timer = setTimeout(() => {
+      if (socket.data.expiresAt <= Date.now()) socket.disconnect();
+      else this.scheduleAuthExpiry(socket);
+    }, Math.max(0, socket.data.expiresAt - Date.now()));
+    this.authExpiryTimers.set(socket, timer.unref());
+  }
+
+  // Hold a slot while the socket connects so simultaneous attempts count toward the limit.
+  private tryReserveConnection(socket: ChatSocket, userId: string) {
+    const pending = this.pendingConnections.get(userId) ?? new Map<string, () => void>();
+    const connected = socket.nsp.adapter.rooms.get(accountRoomName(userId))?.size ?? 0;
+    if (connected + pending.size >= this.maxConnectionsPerAccount) return false;
+
+    // The transport can close before Socket.IO emits a namespace connection or disconnect event.
+    const release = () => {
+      socket.conn.off('close', release);
+      if (pending.delete(socket.id) && pending.size === 0) this.pendingConnections.delete(userId);
+    };
+    pending.set(socket.id, release);
+    this.pendingConnections.set(userId, pending);
+    socket.conn.once('close', release);
+    return true;
+  }
+
+  // Check the origin, verify the access token from the cookie, and require username setup.
   private async authenticate(socket: ChatSocket) {
     const { origin, cookie } = socket.handshake.headers;
     if (origin !== undefined && origin !== this.frontendOrigin) throw new Error('Unauthorized');
@@ -164,6 +419,7 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
     return { ...account, userId: user.id };
   }
 
+  // Look up the connected sockets in this room.
   private socketsInRoom(room: string) {
     const namespace = this.namespace;
     if (!namespace) return [];
