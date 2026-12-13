@@ -13,6 +13,7 @@ import { PrismaService } from '../src/database/prisma.service.js';
 import { EventChatGateway } from '../src/events/event-chat/event-chat.gateway.js';
 import { EventsModule } from '../src/events/events.module.js';
 import { PrismaClient } from '../src/generated/prisma/client.js';
+import { NotificationsService } from '../src/notifications/notifications.service.js';
 
 const testDatabaseUrl = process.env.PLANORA_TEST_DATABASE_URL;
 
@@ -34,6 +35,21 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
   const frontendOrigin = 'http://localhost:3000';
   const sockets = new Set<Socket>();
 
+  function chatUser(id: string) {
+    return {
+      id, fullName: 'Chat participant', email: `${id}@example.test`,
+      username: id.replaceAll('-', '').slice(0, 30), signInMethod: 'PASSWORD' as const,
+    };
+  }
+
+  // Unread counts span every event for an account. Give each case its own empty inbox.
+  async function newChatAccount() {
+    const id = randomUUID();
+    await db.user.create({ data: chatUser(id) });
+    userIds.push(id);
+    return { id, cookie: `access_token=${await jwt.signAsync({ sub: id })}` };
+  }
+
   beforeAll(async () => {
     db = new PrismaClient({ adapter: new PrismaPg({ connectionString: testDatabaseUrl, options: '-c timezone=UTC' }) });
     const module = await Test.createTestingModule({ imports: [EventsModule] })
@@ -49,10 +65,7 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
     [chatNamespace] = gatewayInit.mock.calls[0]!;
     gatewayInit.mockRestore();
     socketUrl = `${await app.getUrl()}/event-chat`;
-    await db.user.createMany({ data: userIds.map(id => ({
-      id, fullName: 'Chat participant', email: `${id}@example.test`,
-      username: id.replaceAll('-', '').slice(0, 30), signInMethod: 'PASSWORD',
-    })) });
+    await db.user.createMany({ data: userIds.map(chatUser) });
     jwt = module.get(JwtService);
     authTokens = module.get(AuthTokensService);
     [ownerCookie, attendeeCookie, inviteeCookie] = await Promise.all(
@@ -74,14 +87,14 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
     }
   });
 
-  function createEvent({ group = true, ended = false } = {}) {
+  function createEvent({ group = true, ended = false, owner = ownerId, attendee = attendeeId } = {}) {
     const now = Date.now();
     return db.event.create({ data: {
-      ownerId, title: 'Chat event', scheduleVersion: 2,
+      ownerId: owner, title: 'Chat event', scheduleVersion: 2,
       startTime: new Date(now + (ended ? -120 : 60) * 60_000),
       endTime: new Date(now + (ended ? -60 : 120) * 60_000),
       members: { create: group ? [
-        { userId: attendeeId, confirmedScheduleVersion: 1 },
+        { userId: attendee, confirmedScheduleVersion: 1 },
         { userId: otherMemberId, confirmedScheduleVersion: 2 },
       ] : [] },
     } });
@@ -96,6 +109,11 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
     .get(`${messagesPath(eventId)}/${messageId}`).set('Cookie', cookie);
   const receipts = (eventId: string, messageId: string, cookie = ownerCookie) => request(app.getHttpServer())
     .get(`${messagesPath(eventId)}/${messageId}/receipts`).set('Cookie', cookie);
+  const unreadCounts = (cookie: string) => request(app.getHttpServer())
+    .get('/event-chats/unread-counts').set('Cookie', cookie);
+  const bell = (cookie: string) => request(app.getHttpServer()).get('/notifications').set('Cookie', cookie);
+  const unreadItem = (event: { id: string; title: string }, unreadCount: number) =>
+    ({ eventId: event.id, eventTitle: event.title, unreadCount });
 
   function messageForRecipient(message: Record<string, unknown>) {
     const payload = { ...message };
@@ -131,6 +149,29 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
     socket.timeout(6000).emitWithAck('chat:ack-read', { eventId, messageId });
   const nextSocketEvent = (socket: Socket, event: string) => new Promise<unknown>(resolve => socket.once(event, resolve));
 
+  function trackUnread(socket: Socket) {
+    const updates: unknown[] = [];
+    socket.on('chat:unread-count', (update: unknown) => updates.push(update));
+    return updates;
+  }
+
+  // Hold a real PostgreSQL result so a later account or membership change can happen before the push.
+  function holdNextUnreadLookup() {
+    const notifications = app.get(NotificationsService);
+    const load = notifications.unreadChatUpdates.bind(notifications);
+    let captured!: () => void;
+    let resume!: () => void;
+    const snapshot = new Promise<void>(resolve => { captured = resolve; });
+    const held = new Promise<void>(resolve => { resume = resolve; });
+    const lookup = vi.spyOn(notifications, 'unreadChatUpdates').mockImplementationOnce(async (...args) => {
+      const rows = await load(...args);
+      captured();
+      await held;
+      return rows;
+    });
+    return { lookup, snapshot, resume };
+  }
+
   function trackReceipts(socket: Socket) {
     const updates: [string, unknown][] = [];
     for (const name of ['chat:delivery-receipt', 'chat:read-receipt', 'chat:delivery-status']) {
@@ -156,6 +197,347 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
     });
     return recipients.map(({ recipientId }) => recipientId).sort();
   }
+
+  it('counts unread messages by account and event until the first read, including delivered messages', async () => {
+    const [reader, writer] = await Promise.all([newChatAccount(), newChatAccount()]);
+    const joined = await createEvent({ owner: writer.id, attendee: reader.id });
+    const owned = await createEvent({ owner: reader.id, attendee: writer.id });
+    const first = await send(joined.id, writer.cookie).expect(201);
+    const second = await send(joined.id, writer.cookie).expect(201);
+    await send(owned.id, writer.cookie).expect(201);
+    await send(joined.id, reader.cookie).expect(201);
+
+    const page = (count: number) => ({
+      items: [unreadItem(joined, count), unreadItem(owned, 1)].sort((a, b) => a.eventId.localeCompare(b.eventId)),
+      nextCursor: null,
+    });
+    await unreadCounts(reader.cookie).expect(200, page(2));
+    await unreadCounts(writer.cookie).expect(200, { items: [unreadItem(joined, 1)], nextCursor: null });
+
+    const devices = await Promise.all([connectSocket(reader.cookie), connectSocket(reader.cookie)]);
+    for (const device of devices) expect(await joinChat(device, joined.id)).toEqual({ ok: true });
+    expect(await acknowledgeDelivery(devices[0], joined.id, first.body.id)).toMatchObject({ ok: true });
+    await history(joined.id, reader.cookie).expect(200);
+    await unreadCounts(reader.cookie).expect(200, page(2));
+    const reads = await Promise.all(devices.map(device => acknowledgeRead(device, joined.id, first.body.id)));
+    expect(reads).toEqual([{ ok: true, readAt: expect.any(String) }, { ok: true, readAt: expect.any(String) }]);
+    await unreadCounts(reader.cookie).expect(200, page(1));
+    expect(await acknowledgeRead(devices[1], joined.id, second.body.id)).toMatchObject({ ok: true });
+    await unreadCounts(reader.cookie).expect(200, { items: [unreadItem(owned, 1)], nextCursor: null });
+    await unreadCounts(writer.cookie).expect(200, { items: [unreadItem(joined, 1)], nextCursor: null });
+  });
+
+  it('excludes pre-join history, removed memberships and deleted events while retaining ended chats', async () => {
+    const reader = await newChatAccount();
+    const event = await createEvent();
+    const earlier = await send(event.id).expect(201);
+    await db.eventMember.create({ data: { eventId: event.id, userId: reader.id, confirmedScheduleVersion: 1 } });
+    await messageDetail(event.id, earlier.body.id, reader.cookie).expect(200);
+    await unreadCounts(reader.cookie).expect(200, { items: [], nextCursor: null });
+    await bell(reader.cookie).expect(200, { items: [], nextCursor: null });
+    const sent = await send(event.id).expect(201);
+    await unreadCounts(reader.cookie).expect(200, { items: [unreadItem(event, 1)], nextCursor: null });
+    expect((await bell(reader.cookie).expect(200)).body.items).toMatchObject([{ eventId: event.id, unreadCount: 1 }]);
+    await request(app.getHttpServer()).put(`/events/${event.id}/reconfirmation`).set('Cookie', reader.cookie)
+      .send({ status: 'DECLINED', scheduleVersion: event.scheduleVersion }).expect(204);
+    await unreadCounts(reader.cookie).expect(200, { items: [], nextCursor: null });
+    await bell(reader.cookie).expect(200, { items: [], nextCursor: null });
+    await bell(reader.cookie).query({ cursor: sent.body.id }).expect(400);
+
+    const closed = await createEvent({ attendee: reader.id, ended: true });
+    await db.eventChatMessage.create({ data: {
+      eventId: closed.id, senderId: ownerId, text: 'Before the event ended', createdAt: closed.startTime,
+      recipients: { create: { recipientId: reader.id } },
+    } });
+    await unreadCounts(reader.cookie).expect(200, { items: [unreadItem(closed, 1)], nextCursor: null });
+    expect((await bell(reader.cookie).expect(200)).body.items).toMatchObject([{ eventId: closed.id, unreadCount: 1 }]);
+    await request(app.getHttpServer()).delete(`/events/${closed.id}`).set('Cookie', ownerCookie).expect(204);
+    await unreadCounts(reader.cookie).expect(200, { items: [], nextCursor: null });
+    await bell(reader.cookie).expect(200, { items: [], nextCursor: null });
+  });
+
+  it('keeps one bell entry per event until the last unread message is read on any device', async () => {
+    const reader = await newChatAccount();
+    const event = await createEvent({ attendee: reader.id });
+    const first = await send(event.id).expect(201);
+    await send(event.id, reader.cookie).expect(201);
+    const second = await send(event.id).expect(201);
+    const socket = await connectSocket(reader.cookie);
+    expect(await joinChat(socket, event.id)).toEqual({ ok: true });
+    expect(await acknowledgeDelivery(socket, event.id, second.body.id)).toMatchObject({ ok: true });
+    const summary = {
+      type: 'EVENT_CHAT_UNREAD', eventId: event.id, title: event.title, readAt: null,
+    };
+    await bell(reader.cookie).expect('Cache-Control', 'no-store').expect(200, {
+      items: [{
+        ...summary, id: second.body.id, createdAt: second.body.createdAt, unreadCount: 2, body: '2 unread messages',
+      }],
+      nextCursor: null,
+    });
+
+    expect(await acknowledgeRead(socket, event.id, second.body.id)).toMatchObject({ ok: true });
+    await bell(reader.cookie).expect(200, {
+      items: [{
+        ...summary, id: first.body.id, createdAt: first.body.createdAt, unreadCount: 1, body: '1 unread message',
+      }],
+      nextCursor: null,
+    });
+    expect(await acknowledgeRead(socket, event.id, first.body.id)).toMatchObject({ ok: true });
+    await bell(reader.cookie).expect(200, { items: [], nextCursor: null });
+    expect(await db.notification.count({ where: { recipientId: reader.id } })).toBe(0);
+  });
+
+  it('paginates saved notifications and grouped chats together across ties, new sends and reads', async () => {
+    const reader = await newChatAccount();
+    const joined = await createEvent({ attendee: reader.id });
+    const owned = await createEvent({ owner: reader.id });
+    const [invitation, latest, reminder, other, earlier] = Array.from({ length: 5 }, () => randomUUID()).sort().reverse();
+    const createdAt = new Date(Date.now() - 60_000);
+    const invitationId = randomUUID();
+    const foreignId = randomUUID();
+    await db.notification.createMany({ data: [
+      { id: invitation, recipientId: reader.id, eventId: joined.id, outboxEventId: invitationId,
+        type: 'EVENT_INVITATION_CREATED', title: 'Invitation', body: 'Open invitation', createdAt, readAt: createdAt },
+      { id: reminder, recipientId: reader.id, outboxEventId: randomUUID(), type: 'REMINDER_DUE',
+        title: 'Reminder', body: 'Call home', createdAt },
+      { id: foreignId, recipientId: ownerId, outboxEventId: randomUUID(), type: 'REMINDER_DUE',
+        title: 'Private', body: 'Other account', createdAt },
+    ] });
+    for (const id of [latest, earlier, other]) {
+      await db.eventChatMessage.create({ data: {
+        id, createdAt, text: 'Private message', eventId: id === other ? owned.id : joined.id,
+        senderId: id === other ? attendeeId : ownerId, recipients: { create: { recipientId: reader.id } },
+      } });
+    }
+
+    const first = await bell(reader.cookie).query({ limit: 2 }).expect(200);
+    expect(first.body).toEqual({
+      items: [
+        { id: invitation, eventId: joined.id, invitationId, type: 'EVENT_INVITATION_CREATED', title: 'Invitation',
+          body: 'Open invitation', createdAt: createdAt.toISOString(), readAt: createdAt.toISOString() },
+        { id: latest, eventId: joined.id, type: 'EVENT_CHAT_UNREAD', title: joined.title,
+          body: '2 unread messages', unreadCount: 2, createdAt: createdAt.toISOString(), readAt: null },
+      ],
+      nextCursor: latest,
+    });
+    const fromInvitation = await bell(reader.cookie).query({ limit: 1, cursor: invitation }).expect(200);
+    expect(fromInvitation.body).toEqual({ items: [first.body.items[1]], nextCursor: latest });
+    const pageTwo = () => bell(reader.cookie).query({ limit: 2, cursor: latest.toUpperCase() }).expect(200);
+    const second = await pageTwo();
+    expect(second.body).toEqual({
+      items: [
+        { id: reminder, eventId: null, type: 'REMINDER_DUE', title: 'Reminder', body: 'Call home',
+          createdAt: createdAt.toISOString(), readAt: null },
+        { id: other, eventId: owned.id, type: 'EVENT_CHAT_UNREAD', title: owned.title, body: '1 unread message',
+          unreadCount: 1, createdAt: createdAt.toISOString(), readAt: null },
+      ],
+      nextCursor: null,
+    });
+    await bell(reader.cookie).query({ cursor: foreignId }).expect(400);
+    await bell(inviteeCookie).query({ cursor: latest }).expect(400);
+
+    const newer = await send(joined.id).expect(201);
+    expect((await bell(reader.cookie).query({ limit: 1 }).expect(200)).body.items).toMatchObject([
+      { id: newer.body.id, eventId: joined.id, unreadCount: 3 },
+    ]);
+    expect((await pageTwo()).body).toEqual(second.body);
+    const socket = await connectSocket(reader.cookie);
+    expect(await joinChat(socket, joined.id)).toEqual({ ok: true });
+    for (const id of [newer.body.id, latest]) {
+      expect(await acknowledgeRead(socket, joined.id, id)).toMatchObject({ ok: true });
+    }
+    // Refreshing moves this chat below the reminder, but continuing from its old cursor must skip it.
+    expect((await bell(reader.cookie).expect(200)).body.items.at(-1)).toMatchObject({
+      id: earlier, eventId: joined.id, unreadCount: 1,
+    });
+    expect((await pageTwo()).body).toEqual(second.body);
+    expect(await acknowledgeRead(socket, joined.id, earlier)).toMatchObject({ ok: true });
+    expect((await pageTwo()).body).toEqual(second.body);
+    expect((await bell(reader.cookie).expect(200)).body.items).toEqual([first.body.items[0], ...second.body.items]);
+  });
+
+  it('pushes each recipient’s own bell entry to all devices, even outside the chat room', async () => {
+    const reader = await newChatAccount();
+    const event = await createEvent({ attendee: reader.id });
+    const otherCookie = `access_token=${(await signAccessToken(60, otherMemberId)).token}`;
+    const [phone, laptop, other, sender, outsider] = await Promise.all([
+      connectSocket(reader.cookie), connectSocket(reader.cookie), connectSocket(otherCookie),
+      connectSocket(ownerCookie), connectSocket(inviteeCookie),
+    ]);
+    const [phoneUpdates, laptopUpdates, otherUpdates, senderUpdates, outsiderUpdates] =
+      [phone, laptop, other, sender, outsider].map(trackUnread);
+    const messages = vi.fn();
+    laptop.on('chat:message', messages);
+    const first = await send(event.id).expect(201);
+    const summary = (await bell(reader.cookie).expect(200)).body.items[0];
+    expect(summary).toMatchObject({ id: first.body.id, eventId: event.id, unreadCount: 1 });
+    await vi.waitFor(() => {
+      expect(phoneUpdates).toEqual([summary]);
+      expect(laptopUpdates).toEqual([summary]);
+      expect(otherUpdates).toEqual([summary]);
+    });
+
+    expect(await acknowledgeDelivery(laptop, event.id, first.body.id)).toMatchObject({ ok: true });
+    expect(await joinChat(phone, event.id)).toEqual({ ok: true });
+    const read = await acknowledgeRead(phone, event.id.toUpperCase(), first.body.id);
+    expect(read).toMatchObject({ ok: true });
+    expect(await acknowledgeRead(phone, event.id, first.body.id)).toEqual(read);
+    const cleared = { eventId: event.id, unreadCount: 0 };
+    await vi.waitFor(() => expect(laptopUpdates).toEqual([summary, cleared]));
+
+    const second = await send(event.id).expect(201);
+    const next = (await bell(reader.cookie).expect(200)).body.items[0];
+    expect(next).toMatchObject({ id: second.body.id, unreadCount: 1 });
+    await vi.waitFor(() => {
+      expect(phoneUpdates).toEqual([summary, cleared, next]);
+      expect(laptopUpdates).toEqual(phoneUpdates);
+      expect(otherUpdates).toEqual([summary, { ...next, body: '2 unread messages', unreadCount: 2 }]);
+    });
+    expect(messages).not.toHaveBeenCalled();
+    expect(senderUpdates).toEqual([]);
+    expect(outsiderUpdates).toEqual([]);
+  });
+
+  it('moves the bell entry to the previous message on a read and clears it once across tabs', async () => {
+    const reader = await newChatAccount();
+    const event = await createEvent({ attendee: reader.id });
+    const first = await send(event.id).expect(201);
+    const latest = await send(event.id).expect(201);
+    const devices = await Promise.all([connectSocket(reader.cookie), connectSocket(reader.cookie)]);
+    const updates = devices.map(trackUnread);
+    for (const device of devices) expect(await joinChat(device, event.id)).toEqual({ ok: true });
+    const readOnBoth = async (messageId: string) => {
+      const results = await Promise.all(devices.map(device => acknowledgeRead(device, event.id, messageId)));
+      expect(results[0]).toMatchObject({ ok: true });
+      expect(results[1]).toEqual(results[0]);
+    };
+
+    await readOnBoth(latest.body.id);
+    const remaining = (await bell(reader.cookie).expect(200)).body.items[0];
+    expect(remaining).toMatchObject({ id: first.body.id, createdAt: first.body.createdAt, unreadCount: 1 });
+    await vi.waitFor(() => expect(updates).toEqual([[remaining], [remaining]]));
+    await readOnBoth(first.body.id);
+    const expected = [remaining, { eventId: event.id, unreadCount: 0 }];
+    await vi.waitFor(() => expect(updates).toEqual([expected, expected]));
+    await bell(reader.cookie).expect(200, { items: [], nextCursor: null });
+  });
+
+  it('updates a closed chat’s bell entry on rename, deletion, restoration and loss of membership', async () => {
+    const reader = await newChatAccount();
+    const event = await createEvent({ attendee: reader.id });
+    await send(event.id).expect(201);
+    const device = await connectSocket(reader.cookie);
+    const updates = trackUnread(device);
+    const path = `/events/${event.id}`;
+    await request(app.getHttpServer()).patch(path).set('Cookie', ownerCookie).send({ title: 'Weekend trip' }).expect(200);
+    const renamed = (await bell(reader.cookie).expect(200)).body.items[0];
+    expect(renamed).toMatchObject({ title: 'Weekend trip', unreadCount: 1 });
+    await vi.waitFor(() => expect(updates).toEqual([renamed]));
+    const cleared = { eventId: event.id, unreadCount: 0 };
+    await request(app.getHttpServer()).delete(path).set('Cookie', ownerCookie).expect(204);
+    await vi.waitFor(() => expect(updates).toEqual([renamed, cleared]));
+    await request(app.getHttpServer()).post(`${path}/restore`).set('Cookie', ownerCookie).expect(200);
+    await vi.waitFor(() => expect(updates).toEqual([renamed, cleared, renamed]));
+    await request(app.getHttpServer()).put(`${path}/reconfirmation`).set('Cookie', reader.cookie)
+      .send({ status: 'DECLINED', scheduleVersion: event.scheduleVersion }).expect(204);
+    await vi.waitFor(() => expect(updates).toEqual([renamed, cleared, renamed, cleared]));
+    await send(event.id).expect(201);
+    expect(await joinChat(device, event.id)).toEqual({ ok: false, code: 'EVENT_CHAT_NOT_FOUND' });
+    expect(updates).toEqual([renamed, cleared, renamed, cleared]);
+  });
+
+  it('discards a delayed unread count if access is revoked while the lookup is in flight', async () => {
+    const reader = await newChatAccount();
+    const event = await createEvent({ attendee: reader.id });
+    const device = await connectSocket(reader.cookie);
+    const updates = trackUnread(device);
+    const { lookup, snapshot, resume } = holdNextUnreadLookup();
+    try {
+      await send(event.id).expect(201);
+      await snapshot;
+      await request(app.getHttpServer()).put(`/events/${event.id}/reconfirmation`).set('Cookie', reader.cookie)
+        .send({ status: 'DECLINED', scheduleVersion: event.scheduleVersion }).expect(204);
+      resume();
+      await vi.waitFor(() => expect(updates).toEqual([{ eventId: event.id, unreadCount: 0 }]));
+      expect(lookup).toHaveBeenCalledTimes(2);
+    } finally {
+      resume();
+      lookup.mockRestore();
+    }
+  });
+
+  it('skips expired and replacement connections when a pending bell lookup finishes', async () => {
+    const reader = await newChatAccount();
+    const event = await createEvent({ attendee: reader.id });
+    const otherCookie = `access_token=${(await signAccessToken(60, otherMemberId)).token}`;
+    const [device, expiring, other] = await Promise.all([
+      connectSocket(reader.cookie), connectSocket(reader.cookie), connectSocket(otherCookie),
+    ]);
+    const expiredUpdates = trackUnread(expiring);
+    const otherUpdates = trackUnread(other);
+    const { lookup, snapshot, resume } = holdNextUnreadLookup();
+    try {
+      await send(event.id).expect(201);
+      await snapshot;
+      const oldSocketId = device.id!;
+      device.disconnect();
+      await vi.waitFor(() => expect(chatNamespace.sockets.has(oldSocketId)).toBe(false));
+      const replacement = await connectSocket(reader.cookie);
+      const replacementUpdates = trackUnread(replacement);
+      const current = (await bell(reader.cookie).expect(200)).body.items[0];
+      expect(current).toMatchObject({ eventId: event.id, unreadCount: 1 });
+      chatNamespace.sockets.get(expiring.id!)!.data.expiresAt = Date.now() - 1;
+      resume();
+      await vi.waitFor(() => expect(otherUpdates).toEqual([current]));
+      expect(await joinChat(replacement, event.id)).toEqual({ ok: true });
+      expect(expiredUpdates).toEqual([]);
+      expect(replacementUpdates).toEqual([]);
+      expect(lookup).toHaveBeenCalledOnce();
+    } finally {
+      resume();
+      lookup.mockRestore();
+    }
+  });
+
+  it('preserves the saved message after a failed live lookup and recovers on the next update', async () => {
+    const reader = await newChatAccount();
+    const event = await createEvent({ attendee: reader.id });
+    const device = await connectSocket(reader.cookie);
+    const updates = trackUnread(device);
+    const lookup = vi.spyOn(app.get(NotificationsService), 'unreadChatUpdates')
+      .mockRejectedValueOnce(new Error('Lookup unavailable'));
+    try {
+      const first = await send(event.id).expect(201);
+      expect((await bell(reader.cookie).expect(200)).body.items).toMatchObject([{ id: first.body.id, unreadCount: 1 }]);
+      const second = await send(event.id).expect(201);
+      await vi.waitFor(() => expect(updates).toMatchObject([{ id: second.body.id, unreadCount: 2 }]));
+      expect(lookup).toHaveBeenCalledTimes(2);
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
+  it('continues paging when the cursor chat becomes fully read and rejects an inaccessible cursor', async () => {
+    const reader = await newChatAccount();
+    const events = await Promise.all(Array.from({ length: 4 }, () => createEvent({ attendee: reader.id })));
+    events.sort((a, b) => a.id.localeCompare(b.id));
+    const messages = await Promise.all(events.map(event => send(event.id).expect(201)));
+    const cursor = events[1].id;
+    await unreadCounts(reader.cookie).query({ limit: 2 }).expect(200, {
+      items: events.slice(0, 2).map(event => unreadItem(event, 1)), nextCursor: cursor,
+    });
+
+    const device = await connectSocket(reader.cookie);
+    expect(await joinChat(device, cursor)).toEqual({ ok: true });
+    expect(await acknowledgeRead(device, cursor, messages[1].body.id)).toMatchObject({ ok: true });
+    await unreadCounts(reader.cookie).query({ limit: 2, cursor: cursor.toUpperCase() }).expect(200, {
+      items: events.slice(2).map(event => unreadItem(event, 1)), nextCursor: null,
+    });
+    const foreign = await createEvent();
+    await send(foreign.id).expect(201);
+    const invalid = await unreadCounts(reader.cookie).query({ cursor: foreign.id }).expect(400);
+    expect(invalid.body.message).toBe('Invalid cursor');
+  });
 
   it('preserves the original recipients and removes chat access when an attendee declines', async () => {
     const event = await createEvent();
@@ -537,8 +919,10 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
     // Simulate the interval between committing membership removal and evicting the sender's sockets.
     await db.eventMember.delete({ where: { eventId_userId: { eventId: event.id, userId: attendeeId } } });
     expect(await acknowledgeDelivery(other, event.id, messageId)).toMatchObject({ ok: true });
+    const readerUpdates = trackUnread(owner);
     const read = await acknowledgeRead(owner, event.id, messageId);
     expect(read).toEqual({ ok: true, readAt: expect.any(String) });
+    await vi.waitFor(() => expect(readerUpdates.at(-1)).toEqual({ eventId: event.id, unreadCount: 0 }));
     expect(await joinChat(sender, event.id)).toEqual({ ok: false, code: 'EVENT_CHAT_NOT_FOUND' });
     expect(updates).toEqual([]);
     const receipt = await db.eventChatMessageRecipient.findUniqueOrThrow({

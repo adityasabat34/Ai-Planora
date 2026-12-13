@@ -131,12 +131,64 @@ model EventChatMessage {
   text      String
   createdAt DateTime @default(now()) @db.Timestamptz
 
-  event      Event                       @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  sender     User                        @relation(fields: [senderId], references: [id], onDelete: Cascade)
-  recipients EventChatMessageRecipient[]
+  event       Event                       @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  sender      User                        @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  recipients  EventChatMessageRecipient[]
+  attachments EventChatAttachment[]
 
   @@index([eventId, createdAt, id])
   @@index([senderId])
+}
+
+/// Metadata for one completed upload attached to a chat message.
+model EventChatAttachment {
+  id          String   @id @default(uuid()) @db.Uuid
+  messageId   String   @db.Uuid
+  /// Server-generated key inside the private chat attachment bucket.
+  objectKey   String   @unique
+  fileName    String   @db.VarChar(255)
+  contentType String   @db.VarChar(127)
+  sizeBytes   Int
+  /// The backend records this when R2 confirms the upload.
+  uploadedAt  DateTime @db.Timestamptz
+
+  message  EventChatMessage        @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  viewOnce EventChatViewOncePhoto?
+
+  @@unique([id, messageId])
+  @@index([messageId])
+}
+
+/// The photo remains in chat history after the bytes are deleted from R2.
+model EventChatViewOncePhoto {
+  attachmentId    String    @db.Uuid
+  messageId       String    @db.Uuid
+  /// The upload completion time plus 24 hours.
+  expiresAt       DateTime  @db.Timestamptz
+  /// Set when the cleanup job confirms deletion of the R2 object.
+  objectDeletedAt DateTime? @db.Timestamptz
+
+  attachment EventChatAttachment        @relation(fields: [attachmentId, messageId], references: [id, messageId], onDelete: Cascade)
+  openings   EventChatViewOnceOpening[]
+
+  @@id([attachmentId, messageId])
+  @@index([objectDeletedAt, expiresAt, attachmentId])
+}
+
+/// The photo can only be claimed once by an original recipient of this message.
+model EventChatViewOnceOpening {
+  attachmentId String    @db.Uuid
+  messageId    String    @db.Uuid
+  recipientId  String    @db.Uuid
+  openedAt     DateTime  @default(now()) @db.Timestamptz
+  /// First acknowledgment from the recipient's viewer after displaying the photo.
+  seenAt       DateTime? @db.Timestamptz
+
+  photo     EventChatViewOncePhoto    @relation(fields: [attachmentId, messageId], references: [attachmentId, messageId], onDelete: Cascade)
+  recipient EventChatMessageRecipient @relation(fields: [messageId, recipientId], references: [messageId, recipientId], onDelete: Cascade)
+
+  @@id([attachmentId, recipientId])
+  @@index([messageId, recipientId])
 }
 
 /// A recipient recorded at send time for per-account receipts.
@@ -148,8 +200,9 @@ model EventChatMessageRecipient {
   /// Null until a client for this recipient account displays the text in its active chat.
   readAt      DateTime? @db.Timestamptz
 
-  message   EventChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
-  recipient User             @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+  message          EventChatMessage           @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  recipient        User                       @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+  viewOnceOpenings EventChatViewOnceOpening[]
 
   @@id([messageId, recipientId])
   @@index([recipientId])

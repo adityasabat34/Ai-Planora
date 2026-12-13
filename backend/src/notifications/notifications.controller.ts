@@ -10,7 +10,7 @@ import { NotificationsService } from './notifications.service.js';
 export class NotificationsController {
   constructor(private readonly notificationsService: NotificationsService) {}
 
-  /** Lists the caller's notifications newest first, 20 by default and at most 100 per page. */
+  /** Lists saved notifications and one entry per unread chat, newest first. Pages default to 20 and allow up to 100. */
   @Get()
   @Header('Cache-Control', 'no-store')
   list(

@@ -25,7 +25,8 @@ describe('Event chat receipt updates', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
-    tx.$queryRaw.mockResolvedValueOnce([{ id: eventId }]).mockResolvedValueOnce([{ id: messageId, senderId }]);
+    tx.$queryRaw.mockResolvedValueOnce([{ id: eventId }])
+      .mockResolvedValueOnce([{ id: messageId, senderId, hasText: true }]);
     tx.event.findUnique.mockResolvedValue({ id: eventId });
     recipients.findUnique.mockResolvedValue({ deliveredAt: null, readAt: null });
     recipients.findFirst.mockResolvedValue(null);
@@ -34,8 +35,9 @@ describe('Event chat receipt updates', () => {
   it('announces individual delivery while another recipient is still pending', async () => {
     recipients.findFirst.mockResolvedValue({ recipientId: 'other' });
     const result = await service.acknowledge(eventId, messageId, recipientId, 'delivery');
+    expect(result?.firstRead).toBe(false);
     expect(result?.senderUpdate).toEqual({
-      eventId, messageId, senderId, recipientId, firstDelivery: true, firstRead: false, completedDelivery: false,
+      eventId, messageId, senderId, recipientId, firstDelivery: true, completedDelivery: false,
     });
     expect(recipients.findFirst).toHaveBeenCalledExactlyOnceWith({
       where: { messageId, deliveredAt: null }, select: { recipientId: true },
@@ -46,14 +48,17 @@ describe('Event chat receipt updates', () => {
     const result = await service.acknowledge(eventId, messageId, recipientId, 'read');
     expect(result?.deliveredAt).toBeInstanceOf(Date);
     expect(result?.readAt).toEqual(result?.deliveredAt);
-    expect(result?.senderUpdate).toMatchObject({ firstDelivery: true, firstRead: true, completedDelivery: true });
+    expect(result?.firstRead).toBe(true);
+    expect(result?.unreadCountChanged).toBe(true);
+    expect(result?.senderUpdate).toMatchObject({ firstDelivery: true, completedDelivery: true });
   });
 
   it('preserves the earlier delivery time and skips the pending-recipient lookup for a later read', async () => {
     recipients.findUnique.mockResolvedValue({ deliveredAt, readAt: null });
     const result = await service.acknowledge(eventId, messageId, recipientId, 'read');
     expect(result?.deliveredAt).toEqual(deliveredAt);
-    expect(result?.senderUpdate).toMatchObject({ firstDelivery: false, firstRead: true, completedDelivery: false });
+    expect(result?.firstRead).toBe(true);
+    expect(result?.senderUpdate).toMatchObject({ firstDelivery: false, completedDelivery: false });
     expect(recipients.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ data: { readAt: expect.any(Date) } }));
     expect(recipients.findFirst).not.toHaveBeenCalled();
   });
@@ -61,7 +66,7 @@ describe('Event chat receipt updates', () => {
   it.each(['delivery', 'read'] as const)('returns the saved %s on retry without another write or broadcast', async kind => {
     recipients.findUnique.mockResolvedValue({ deliveredAt, readAt });
     expect(await service.acknowledge(eventId, messageId, recipientId, kind)).toEqual({
-      deliveredAt, readAt, senderUpdate: null,
+      deliveredAt, readAt, firstRead: false, unreadCountChanged: false, senderUpdate: null,
     });
     expect(recipients.update).not.toHaveBeenCalled();
     expect(tx.event.findUnique).not.toHaveBeenCalled();

@@ -10,12 +10,13 @@ import { readAccessTokenCookie } from '../../auth/auth.cookies.js';
 import { AuthTokensService } from '../../auth/auth.tokens.service.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { Prisma } from '../../generated/prisma/client.js';
+import { NotificationsService, type UnreadChatUpdate } from '../../notifications/notifications.service.js';
 import { UsersService } from '../../users/users.service.js';
 import {
   eventChatParticipantIds, eventChatParticipantsSelect, lockChatEvent, visibleEventWhere, visibleGroupEventWhere,
 } from '../event-access.js';
 import { EventChatDeliveryService, type ChatReceipt, type ChatReceiptKind } from './event-chat-delivery.service.js';
-import type { ChatMessageResponse, MessageDeliveryStatus, SavedChatMessage } from './event-chat-message.js';
+import { chatMessageForSocket, type MessageDeliveryStatus, type SavedChatMessage } from './event-chat-message.js';
 
 type RoomResult = { ok: true } | {
   ok: false;
@@ -45,10 +46,16 @@ type ClientEvents = {
 };
 type PresenceUpdate = { eventId: string; userId: string; online: boolean };
 type DeliveryReceiptUpdate = { eventId: string; messageId: string; recipientId: string; deliveredAt: string };
+type ViewOncePhotoIds = { eventId: string; messageId: string; attachmentId: string };
+type PhotoOpenedUpdate = ViewOncePhotoIds & { openedAt: string };
+type PhotoSeenUpdate = ViewOncePhotoIds & { recipientId: string; seenAt: string };
 type ServerEvents = {
-  'chat:message': (message: Omit<ChatMessageResponse, 'createdAt'> & { createdAt: string }) => void;
+  'chat:message': (message: ReturnType<typeof chatMessageForSocket> & { deliveryStatus?: MessageDeliveryStatus }) => void;
   'chat:delivery-receipt': (update: DeliveryReceiptUpdate) => void;
   'chat:read-receipt': (update: DeliveryReceiptUpdate & { readAt: string }) => void;
+  'chat:view-once-opened': (update: PhotoOpenedUpdate) => void;
+  'chat:seen-receipt': (update: PhotoSeenUpdate) => void;
+  'chat:unread-count': (update: UnreadChatUpdate) => void;
   'chat:delivery-status': (update: { eventId: string; messageId: string; deliveryStatus: 'DELIVERED' }) => void;
   'chat:access-revoked': (payload: { eventId: string }) => void;
   'chat:presence-snapshot': (payload: { eventId: string; onlineUserIds: string[] }) => void;
@@ -61,6 +68,7 @@ type ConnectionData = {
 };
 type ChatSocket = Socket<ClientEvents, ServerEvents, Record<never, never>, ConnectionData>;
 type ChatNamespace = Namespace<ClientEvents, ServerEvents, Record<never, never>, ConnectionData>;
+type UnreadRefresh = { recipientIds: Set<string>; includeAllUnread: boolean };
 
 const EVENT_ROOM_PREFIX = 'event:';
 
@@ -83,6 +91,7 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
   private readonly authExpiryTimers = new WeakMap<ChatSocket, NodeJS.Timeout>();
   private readonly watchedEventIds = new Set<string>();
   private readonly pendingPresenceUpdates = new Map<string, symbol>();
+  private readonly pendingUnreadUpdates = new Map<string, UnreadRefresh>();
   private namespace?: ChatNamespace;
 
   constructor(
@@ -90,6 +99,7 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
     private readonly authTokens: AuthTokensService,
     private readonly users: UsersService,
     private readonly delivery: EventChatDeliveryService,
+    private readonly notifications: NotificationsService,
     config: ConfigService,
   ) {
     const frontendUrl = config.get<string>('FRONTEND_INVITATION_URL');
@@ -274,11 +284,38 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
     }
 
     try {
-      const payload = { ...message, createdAt: message.createdAt.toISOString() };
-      if (senderSockets.length > 0) this.namespace?.to(senderSockets).emit('chat:message', { ...payload, deliveryStatus });
-      if (recipientSockets.length > 0) this.namespace?.to(recipientSockets).emit('chat:message', payload);
+      if (senderSockets.length > 0) {
+        this.namespace?.to(senderSockets).emit('chat:message', { ...chatMessageForSocket(message, 'sender'), deliveryStatus });
+      }
+      if (recipientSockets.length > 0) {
+        this.namespace?.to(recipientSockets).emit('chat:message', chatMessageForSocket(message, 'recipient'));
+      }
     } catch {
       this.logger.warn(`Unable to broadcast saved chat message ${message.id}`);
+    }
+    if (message.text !== '') this.refreshUnreadCounts(message.eventId, recipients);
+  }
+
+  broadcastPhotoOpened(recipientId: string, update: PhotoOpenedUpdate) {
+    const now = Date.now();
+    const socketIds = this.socketsInRoom(accountRoomName(recipientId.toLowerCase()))
+      .filter(socket => this.hasUnexpiredAuth(socket, now))
+      .map(({ id }) => id);
+    if (socketIds.length === 0) return;
+    try {
+      this.namespace?.to(socketIds).emit('chat:view-once-opened', update);
+    } catch {
+      this.logger.warn(`Unable to broadcast photo opening for message ${update.messageId}`);
+    }
+  }
+
+  broadcastPhotoSeen(senderId: string, update: PhotoSeenUpdate) {
+    const socketIds = this.receiptSocketIds(senderId, update.eventId);
+    if (socketIds.length === 0) return;
+    try {
+      this.namespace?.to(socketIds).emit('chat:seen-receipt', update);
+    } catch {
+      this.logger.warn(`Unable to broadcast seen receipt for message ${update.messageId}`);
     }
   }
 
@@ -294,6 +331,8 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
       const receipt = await this.delivery.acknowledge(eventId, messageId, socket.data.userId, kind);
       if (!receipt) return { ok: false, code: 'MESSAGE_NOT_FOUND' };
       this.broadcastReceipt(receipt);
+      // The reader's bell must update even if the sender can no longer see this event.
+      if (receipt.unreadCountChanged) this.refreshUnreadCounts(eventId, [socket.data.userId]);
       return { ok: true, receipt };
     } catch {
       this.logger.warn(`Unable to save chat ${kind} acknowledgment`);
@@ -301,15 +340,10 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
     }
   }
 
-  private broadcastReceipt({ deliveredAt, readAt, senderUpdate }: ChatReceipt) {
+  private broadcastReceipt({ deliveredAt, readAt, firstRead, senderUpdate }: ChatReceipt) {
     if (!senderUpdate) return;
-    const { eventId, messageId, senderId, recipientId, firstDelivery, firstRead, completedDelivery } = senderUpdate;
-    const now = Date.now();
-    const room = roomName(eventId);
-    // Only the sender's authenticated tabs currently watching this event can see receipts.
-    const socketIds = this.socketsInRoom(accountRoomName(senderId))
-      .filter(socket => socket.rooms.has(room) && this.hasUnexpiredAuth(socket, now))
-      .map(({ id }) => id);
+    const { eventId, messageId, senderId, recipientId, firstDelivery, completedDelivery } = senderUpdate;
+    const socketIds = this.receiptSocketIds(senderId, eventId);
     if (socketIds.length === 0) return;
 
     try {
@@ -323,10 +357,88 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
     }
   }
 
+  private receiptSocketIds(senderId: string, eventId: string) {
+    // Only the sender's authenticated tabs currently watching this event can see receipts.
+    const now = Date.now();
+    const room = roomName(eventId);
+    return this.socketsInRoom(accountRoomName(senderId))
+      .filter(socket => socket.rooms.has(room) && this.hasUnexpiredAuth(socket, now))
+      .map(({ id }) => id);
+  }
+
+  // Sends and reads already know the affected accounts. Event-wide changes also affect
+  // people with unread messages who are connected but have never joined this event room.
+  refreshUnreadCounts(id: string, recipients?: Iterable<string>) {
+    if (!this.namespace?.sockets.size) return;
+    const eventId = id.toLowerCase();
+    const current = this.pendingUnreadUpdates.get(eventId);
+    const pending = current ?? { recipientIds: new Set<string>(), includeAllUnread: false };
+    if (recipients) {
+      for (const recipientId of recipients) pending.recipientIds.add(recipientId);
+    } else {
+      pending.includeAllUnread = true;
+    }
+    if (current || (!pending.includeAllUnread && !pending.recipientIds.size)) return;
+    this.pendingUnreadUpdates.set(eventId, pending);
+    void this.broadcastUnreadCounts(eventId, pending);
+  }
+
+  private async unreadTargets(eventId: string, { recipientIds, includeAllUnread }: UnreadRefresh) {
+    if (includeAllUnread) {
+      // Include soft-deleted events here so their previous bell entries can be cleared.
+      const accounts = await this.prisma.user.findMany({
+        where: {
+          OR: [{ events: { some: { id: eventId } } }, { eventMemberships: { some: { eventId } } }],
+          chatMessageRecipients: { some: { readAt: null, message: { eventId } } },
+        },
+        select: { id: true },
+      });
+      for (const account of accounts) recipientIds.add(account.id);
+    }
+
+    // A reconnect loads fresh state over HTTP. Never replay a lookup from an older connection to it.
+    const targets = new Map<string, ChatSocket[]>();
+    const now = Date.now();
+    for (const id of recipientIds) {
+      const sockets = this.socketsInRoom(accountRoomName(id)).filter(socket => this.hasUnexpiredAuth(socket, now));
+      if (sockets.length) targets.set(id, sockets);
+    }
+    return targets;
+  }
+
+  private async broadcastUnreadCounts(eventId: string, pending: UnreadRefresh) {
+    // Run one lookup at a time per event. Combine changes arriving during the lookup
+    // into the next batch so an older count can never overwrite a newer one.
+    while (pending.includeAllUnread || pending.recipientIds.size) {
+      const batch = { ...pending };
+      pending.recipientIds = new Set();
+      pending.includeAllUnread = false;
+      try {
+        const targets = await this.unreadTargets(eventId, batch);
+        if (!targets.size) continue;
+        const updates = await this.notifications.unreadChatUpdates(eventId, [...targets.keys()]);
+        const now = Date.now();
+        for (const [recipientId, sockets] of targets) {
+          // A read, edit or revocation may have committed while this query was running.
+          if (pending.includeAllUnread) pending.recipientIds.add(recipientId);
+          if (pending.recipientIds.has(recipientId)) continue;
+          const update: UnreadChatUpdate = updates.get(recipientId) ?? { eventId, unreadCount: 0 };
+          for (const socket of sockets) {
+            if (this.hasUnexpiredAuth(socket, now)) socket.emit('chat:unread-count', update);
+          }
+        }
+      } catch {
+        this.logger.warn(`Unable to update unread counts for event ${eventId}`);
+      }
+    }
+    this.pendingUnreadUpdates.delete(eventId);
+  }
+
   revokeAccess(eventId: string, userId?: string) {
     const room = roomName(eventId);
     const normalizedEventId = eventId.toLowerCase();
     const accountId = userId?.toLowerCase();
+    this.refreshUnreadCounts(normalizedEventId, accountId ? [accountId] : undefined);
     const socketIds = this.socketsInRoom(room)
       .filter(({ data }) => accountId === undefined || data.userId === accountId)
       .map(({ id }) => id);

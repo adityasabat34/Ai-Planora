@@ -47,6 +47,7 @@ export class EventsService {
       id, ownerId, new Date(now.getTime() - EVENT_TRASH_RETENTION_MS), now,
     );
     if (!event) throw new NotFoundException('Recoverable event not found');
+    this.chatGateway.refreshUnreadCounts(event.id);
     return event;
   }
 
@@ -80,6 +81,7 @@ export class EventsService {
       await this.findOwnedById(ownerId, id);
       throw new ConflictException('Event schedule changed. Reload and retry');
     }
+    if (updated.title !== existing.title) this.chatGateway.refreshUnreadCounts(updated.id);
     return updated;
   }
 

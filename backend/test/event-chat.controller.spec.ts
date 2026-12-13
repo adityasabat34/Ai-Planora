@@ -28,12 +28,18 @@ describe('Event chat API', () => {
   };
   const path = `/events/${eventId}/messages`;
   const receiptsPath = `${path}/${message.id}/receipts`;
+  const unreadPath = '/event-chats/unread-counts';
   const findUser = vi.fn<() => Promise<PublicUser | null>>();
   const lockEvent = vi.fn<() => Promise<{ id: string }[]>>();
   const findEvent = vi.fn<(args: Prisma.EventFindUniqueArgs) => Promise<unknown>>();
+  const findUnreadEvents = vi.fn<(args: Prisma.EventFindManyArgs) => Promise<{
+    id: string; title: string; _count: { chatMessages: number };
+  }[]>>();
   const createMessage = vi.fn<(args: Prisma.EventChatMessageCreateArgs) => Promise<typeof message>>();
   const findMessage = vi.fn<
-    (args: Prisma.EventChatMessageFindUniqueArgs) => Promise<(typeof message & { recipients: { recipientId: string }[] }) | null>
+    (args: Prisma.EventChatMessageFindUniqueArgs) => Promise<
+      (typeof message & { recipients: { recipientId: string }[]; attachments: [] }) | null
+    >
   >();
   const findReceiptPage = vi.fn<(args: Prisma.EventChatMessageFindUniqueArgs) => Promise<unknown>>();
 
@@ -45,6 +51,7 @@ describe('Event chat API', () => {
     const module = await Test.createTestingModule({ imports: [EventsModule] })
       .overrideProvider(PrismaService).useValue({
         user: { findUnique: findUser },
+        event: { findMany: findUnreadEvents },
         eventChatMessage: { findUnique: findMessage },
         $transaction: <T>(work: (client: typeof tx) => Promise<T>) => work(tx),
       })
@@ -66,6 +73,48 @@ describe('Event chat API', () => {
   afterAll(async () => { await app?.close(); });
 
   const send = (body: object) => request(app.getHttpServer()).post(path).set('Cookie', cookie).send(body);
+  const unreadCounts = () => request(app.getHttpServer()).get(unreadPath).set('Cookie', cookie);
+
+  it('counts only the caller’s unread messages in accessible events with one bounded query', async () => {
+    findUnreadEvents.mockResolvedValue([{ id: eventId, title: 'Trip', _count: { chatMessages: 3 } }]);
+    await unreadCounts().expect('Cache-Control', 'no-store').expect(200, {
+      items: [{ eventId, eventTitle: 'Trip', unreadCount: 3 }], nextCursor: null,
+    });
+    const unreadMessage = {
+      senderId: { not: user.id }, text: { not: '' }, recipients: { some: { recipientId: user.id, readAt: null } },
+    };
+    expect(findUnreadEvents).toHaveBeenCalledExactlyOnceWith({
+      where: {
+        AND: [
+          { OR: [{ ownerId: user.id }, { members: { some: { userId: user.id } } }], deletedAt: null },
+          { chatMessages: { some: unreadMessage } },
+        ],
+      },
+      orderBy: { id: 'asc' }, take: 21,
+      select: { id: true, title: true, _count: { select: { chatMessages: { where: unreadMessage } } } },
+    });
+  });
+
+  it('returns an empty unread page and rejects a cursor outside the caller’s visible events', async () => {
+    findUnreadEvents.mockResolvedValue([]);
+    await unreadCounts().expect(200, { items: [], nextCursor: null });
+    const invalid = await unreadCounts().query({ cursor: eventId }).expect(400);
+    expect(invalid.body.message).toBe('Invalid cursor');
+  });
+
+  it('requires authentication and a completed username to list unread counts', async () => {
+    await request(app.getHttpServer()).get(unreadPath).expect(401);
+    findUser.mockResolvedValue({ ...user, username: null });
+    await unreadCounts().expect(403);
+    expect(findUnreadEvents).not.toHaveBeenCalled();
+  });
+
+  it.each([{ limit: 0 }, { limit: 101 }, { limit: '1.5' }, { cursor: 'bad' }, { recipientId: ownerId }])(
+    'rejects invalid unread count queries before looking up events (%j)', async query => {
+      await unreadCounts().query(query).expect(400);
+      expect(findUnreadEvents).not.toHaveBeenCalled();
+    },
+  );
 
   it('returns a canonical location and saves the original recipients with the message', async () => {
     findEvent.mockResolvedValue({
@@ -108,7 +157,8 @@ describe('Event chat API', () => {
   });
 
   it('scopes a single message to the requested event and its current participants', async () => {
-    findMessage.mockResolvedValueOnce({ ...message, recipients: [{ recipientId: ownerId }] }).mockResolvedValueOnce(null);
+    findMessage.mockResolvedValueOnce({ ...message, recipients: [{ recipientId: ownerId }], attachments: [] })
+      .mockResolvedValueOnce(null);
     const get = () => request(app.getHttpServer()).get(`${path}/${message.id}`).set('Cookie', cookie);
     const response = await get().expect(200).expect('Cache-Control', 'no-store');
     expect(response.body).toEqual({ ...message, createdAt: message.createdAt.toISOString(), deliveryStatus: 'PENDING' });
@@ -124,7 +174,7 @@ describe('Event chat API', () => {
   it('lists only the sender’s original recipients with a bounded page and public account fields', async () => {
     const recipient = { id: ownerId, fullName: 'Chat organizer', username: 'organizer' };
     const deliveredAt = new Date('2026-12-07T10:01:00Z');
-    findReceiptPage.mockResolvedValue({ recipients: [{ recipient, deliveredAt, readAt: null }] });
+    findReceiptPage.mockResolvedValue({ attachments: [], recipients: [{ recipient, deliveredAt, readAt: null, viewOnceOpenings: [] }] });
 
     const response = await request(app.getHttpServer()).get(receiptsPath).set('Cookie', cookie)
       .expect(200).expect('Cache-Control', 'no-store');
@@ -138,16 +188,20 @@ describe('Event chat API', () => {
         event: { OR: [{ ownerId: user.id }, { members: { some: { userId: user.id } } }], deletedAt: null },
       },
       select: {
+        attachments: { where: { viewOnce: { isNot: null } }, select: { id: true }, take: 1 },
         recipients: {
           orderBy: { recipientId: 'asc' }, take: 21,
-          select: { recipient: { select: { id: true, fullName: true, username: true } }, deliveredAt: true, readAt: true },
+          select: {
+            recipient: { select: { id: true, fullName: true, username: true } }, deliveredAt: true, readAt: true,
+            viewOnceOpenings: { select: { seenAt: true }, take: 1 },
+          },
         },
       },
     });
   });
 
   it('distinguishes an empty receipt list from an inaccessible message even with a cursor', async () => {
-    findReceiptPage.mockResolvedValueOnce({ recipients: [] }).mockResolvedValueOnce(null);
+    findReceiptPage.mockResolvedValueOnce({ attachments: [], recipients: [] }).mockResolvedValueOnce(null);
     const get = () => request(app.getHttpServer()).get(receiptsPath).set('Cookie', cookie);
     await get().expect(200, { items: [], nextCursor: null });
     const missing = await get().query({ cursor: ownerId }).expect(404);

@@ -46,9 +46,11 @@ describe('AppController (e2e)', () => {
       .expect('Hello World!');
   });
 
-  it('registers the event cleanup and outbox dispatch jobs', () => {
+  it('registers the cleanup and outbox dispatch jobs', () => {
     const jobs = app.get(SchedulerRegistry).getCronJobs();
-    expect([...jobs.keys()].sort()).toEqual(['expired-event-cleanup', 'outbox-dispatch']);
+    expect([...jobs.keys()].sort()).toEqual([
+      'chat-attachment-cleanup', 'expired-event-cleanup', 'outbox-dispatch', 'view-once-photo-cleanup',
+    ]);
   });
 
   it('wires the invitation email worker into the application', () => {

@@ -7,13 +7,14 @@ export type ChatReceiptKind = 'delivery' | 'read';
 export type ChatReceipt = {
   deliveredAt: Date;
   readAt: Date | null;
+  firstRead: boolean;
+  unreadCountChanged: boolean;
   senderUpdate: {
     eventId: string;
     messageId: string;
     senderId: string;
     recipientId: string;
     firstDelivery: boolean;
-    firstRead: boolean;
     completedDelivery: boolean;
   } | null;
 };
@@ -29,15 +30,20 @@ export class EventChatDeliveryService {
       if (!event) return null;
 
       // Serialize receipts for this message so the last recipient sees all earlier acknowledgments.
-      const [lockedMessage] = await tx.$queryRaw<{ id: string; senderId: string }[]>`
-        SELECT "id", "senderId" FROM "EventChatMessage"
+      const [lockedMessage] = await tx.$queryRaw<{ id: string; senderId: string; hasText: boolean }[]>`
+        SELECT "id", "senderId", "text" <> '' AS "hasText" FROM "EventChatMessage"
         WHERE "id" = ${messageId}::uuid AND "eventId" = ${event.id}::uuid
         FOR NO KEY UPDATE`;
       if (!lockedMessage) return null;
 
       const where = {
         messageId_recipientId: { messageId: lockedMessage.id, recipientId },
-        message: { eventId: event.id, event: visibleEventWhere(recipientId) },
+        message: {
+          eventId: event.id,
+          event: visibleEventWhere(recipientId),
+          // A view-once placeholder uses delivery receipts. The viewer reports seen after opening.
+          ...(kind === 'read' && { attachments: { none: { viewOnce: { isNot: null } } } }),
+        },
       };
       const receipt = await tx.eventChatMessageRecipient.findUnique({
         where, select: { deliveredAt: true, readAt: true },
@@ -50,7 +56,8 @@ export class EventChatDeliveryService {
       const acknowledgedAt = new Date();
       const deliveredAt = receipt.deliveredAt ?? acknowledgedAt;
       const readAt = firstRead ? acknowledgedAt : receipt.readAt;
-      if (!firstDelivery && !firstRead) return { deliveredAt, readAt, senderUpdate: null };
+      const savedReceipt = { deliveredAt, readAt, firstRead, unreadCountChanged: firstRead && lockedMessage.hasText };
+      if (!firstDelivery && !firstRead) return { ...savedReceipt, senderUpdate: null };
 
       await tx.eventChatMessageRecipient.update({
         where,
@@ -63,17 +70,17 @@ export class EventChatDeliveryService {
         where: { id: event.id, ...visibleEventWhere(lockedMessage.senderId) },
         select: { id: true },
       });
-      if (!senderEvent) return { deliveredAt, readAt, senderUpdate: null };
+      if (!senderEvent) return { ...savedReceipt, senderUpdate: null };
 
       const completedDelivery = firstDelivery && await tx.eventChatMessageRecipient.findFirst({
         where: { messageId: lockedMessage.id, deliveredAt: null },
         select: { recipientId: true },
       }) === null;
       return {
-        deliveredAt, readAt,
+        ...savedReceipt,
         senderUpdate: {
           eventId: event.id, messageId: lockedMessage.id, senderId: lockedMessage.senderId, recipientId,
-          firstDelivery, firstRead, completedDelivery,
+          firstDelivery, completedDelivery,
         },
       };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });

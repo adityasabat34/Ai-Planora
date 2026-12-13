@@ -5,6 +5,7 @@ import { Test } from '@nestjs/testing';
 import { IncomingMessage, ServerResponse, type Server } from 'node:http';
 import { Socket } from 'node:net';
 import { PrismaService } from '../src/database/prisma.service.js';
+import { NotificationFeedRepository } from '../src/notifications/notification-feed.repository.js';
 import { NotificationsModule } from '../src/notifications/notifications.module.js';
 
 describe('GET /notifications', () => {
@@ -22,9 +23,9 @@ describe('GET /notifications', () => {
     type: 'EVENT_INVITATION_CREATED', title: 'New event invitation', body: 'You were invited to “Weekend Plan”.',
     readAt: new Date('2026-12-02T10:00:00Z'),
   };
-  const rescheduleRow = { ...notification, outboxEventId: '0af96ec3-7927-490d-9769-0f91e624a4ac' };
+  const rescheduleRow = { ...notification, outboxEventId: '0af96ec3-7927-490d-9769-0f91e624a4ac', unreadCount: null };
   const invitationId = '5d580fed-5721-4ccf-b935-ec9ecad383e4';
-  const invitationRow = { ...next, outboxEventId: invitationId };
+  const invitationRow = { ...next, outboxEventId: invitationId, unreadCount: null };
   const findUser = vi.fn();
   const findNotifications = vi.fn();
   let app: INestApplication<Server>;
@@ -32,9 +33,8 @@ describe('GET /notifications', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [NotificationsModule] })
-      .overrideProvider(PrismaService).useValue({
-        user: { findUnique: findUser }, notification: { findMany: findNotifications },
-      })
+      .overrideProvider(PrismaService).useValue({ user: { findUnique: findUser } })
+      .overrideProvider(NotificationFeedRepository).useValue({ findPage: findNotifications })
       .overrideProvider(ConfigService).useValue(new ConfigService({ JWT_ACCESS_SECRET: 'notification-feed-test-secret' }))
       .compile();
     app = module.createNestApplication({ logger: false });
@@ -72,20 +72,25 @@ describe('GET /notifications', () => {
     });
   }
 
-  it('returns the caller’s notifications with an explicit field selection and a bounded default page', async () => {
+  it('returns only public fields for the caller with a bounded default page', async () => {
     expect(await getFeed()).toEqual({
       status: 200,
       cacheControl: 'no-store',
       body: { items: [{ ...notification, createdAt: notification.createdAt.toISOString() }], nextCursor: null },
     });
-    expect(findNotifications).toHaveBeenCalledExactlyOnceWith({
-      where: { recipientId: recipient.id },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      cursor: undefined,
-      take: 21,
-      select: { id: true, type: true, eventId: true, title: true, body: true, createdAt: true, readAt: true, outboxEventId: true },
-    });
+    expect(findNotifications).toHaveBeenCalledExactlyOnceWith(recipient.id, 21, undefined);
   });
+
+  it.each([[1, '1 unread message'], [5, '5 unread messages']] as const)(
+    'presents an event with %i unread messages without exposing receipt or outbox details', async (unreadCount, body) => {
+      const chat = { ...notification, type: 'EVENT_CHAT_UNREAD', title: 'Goa Trip', unreadCount };
+      findNotifications.mockResolvedValue([{ ...chat, outboxEventId: null, body: null }]);
+      expect(await getFeed()).toEqual({
+        status: 200, cacheControl: 'no-store',
+        body: { items: [{ ...chat, body, createdAt: chat.createdAt.toISOString() }], nextCursor: null },
+      });
+    },
+  );
 
   it('pages across tied creation times and returns the exact invitation link', async () => {
     findNotifications.mockResolvedValue([rescheduleRow, invitationRow]);
@@ -101,9 +106,7 @@ describe('GET /notifications', () => {
         nextCursor: null,
       },
     });
-    expect(findNotifications).toHaveBeenLastCalledWith(expect.objectContaining({
-      where: { recipientId: recipient.id }, cursor: { id: notification.id }, take: 3,
-    }));
+    expect(findNotifications).toHaveBeenLastCalledWith(recipient.id, 3, notification.id);
   });
 
   it('returns an empty feed and rejects a cursor outside the caller’s feed', async () => {
