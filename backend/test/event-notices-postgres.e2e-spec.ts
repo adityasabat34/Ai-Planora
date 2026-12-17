@@ -159,4 +159,132 @@ describe.runIf(testDatabaseUrl)('Event notices with PostgreSQL', () => {
     await list(first.id, attendee.cookie).query({ limit: 101 }).expect(400);
     await post(first.id, owner.cookie, { ...announcement, authorId: attendee.id }).expect(400);
   });
+
+  describe('notice comments', () => {
+    const commentsPath = (eventId: string, noticeId: string) => `${path(eventId)}/${noticeId}/comments`;
+    const postComment = (eventId: string, noticeId: string, cookie = owner.cookie, input = { body: 'Thanks for the update.' }) =>
+      request(app.getHttpServer()).post(commentsPath(eventId, noticeId)).set('Cookie', cookie).send(input);
+    const listComments = (eventId: string, noticeId: string, cookie = owner.cookie) =>
+      request(app.getHttpServer()).get(commentsPath(eventId, noticeId)).set('Cookie', cookie);
+    async function postNotice(eventId: string): Promise<string> {
+      const { body } = await post(eventId).expect(201);
+      return body.id;
+    }
+
+    it('lets the organizer and both kinds of current attendee post and list after the event ends', async () => {
+      const event = await createEvent({ ended: true });
+      const noticeId = await postNotice(event.id);
+      const currentParticipants = [owner, attendee, reconfirming];
+      await listComments(event.id, noticeId, attendee.cookie).expect(200, { items: [], nextCursor: null });
+
+      const body = 'a'.repeat(2000);
+      const comments = await Promise.all(currentParticipants.map(async author => {
+        const { body: saved } = await postComment(event.id, noticeId, author.cookie, { body: ` ${body}\n` })
+          .expect('Cache-Control', 'no-store').expect(201);
+        expect(saved).toEqual({
+          id: expect.any(String), noticeId, body, createdAt: expect.any(String),
+          author: { id: author.id, fullName: 'Notice participant', username: author.id.replaceAll('-', '').slice(0, 30) },
+        });
+        return saved;
+      }));
+
+      for (const viewer of currentParticipants) {
+        const { body: page } = await listComments(event.id, noticeId, viewer.cookie).expect('Cache-Control', 'no-store').expect(200);
+        expect(page.items).toHaveLength(comments.length);
+        expect(page.items).toEqual(expect.arrayContaining(comments));
+        expect(page.nextCursor).toBeNull();
+      }
+    });
+
+    it('requires authentication, excludes pending invitees, and rejects invalid comment bodies', async () => {
+      const event = await createEvent();
+      const noticeId = await postNotice(event.id);
+      await db.eventInvitation.create({ data: {
+        eventId: event.id, inviteeUserId: invitee.id, inviteeEmail: `${invitee.id}@example.test`, expiresAt: event.startTime,
+      } });
+
+      await listComments(event.id, noticeId, invitee.cookie).expect(404);
+      await postComment(event.id, noticeId, invitee.cookie).expect(404);
+      await request(app.getHttpServer()).get(commentsPath(event.id, noticeId)).expect(401);
+      await request(app.getHttpServer()).post(commentsPath(event.id, noticeId)).send({ body: 'Hello' }).expect(401);
+      await postComment(event.id, noticeId, owner.cookie, { body: 'a'.repeat(2001) }).expect(400);
+      await postComment(event.id, noticeId, owner.cookie, { body: ' \n\t ' }).expect(400);
+      await listComments(event.id, 'invalid-notice-id').expect(400);
+      expect(await db.eventNoticeComment.count({ where: { noticeId } })).toBe(0);
+    });
+
+    it('keeps existing comments visible to current members when their author declines reconfirmation', async () => {
+      const event = await createEvent();
+      const noticeId = await postNotice(event.id);
+      const { body } = await postComment(event.id, noticeId, reconfirming.cookie).expect(201);
+
+      await request(app.getHttpServer()).put(`/events/${event.id}/reconfirmation`).set('Cookie', reconfirming.cookie)
+        .send({ status: 'DECLINED', scheduleVersion: event.scheduleVersion }).expect(204);
+
+      await postComment(event.id, noticeId, reconfirming.cookie).expect(404);
+      await listComments(event.id, noticeId, reconfirming.cookie).expect(404);
+      await listComments(event.id, noticeId, attendee.cookie).expect(200, { items: [body], nextCursor: null });
+    });
+
+    it('hides comments in Trash and restores access with the event', async () => {
+      const event = await createEvent();
+      const noticeId = await postNotice(event.id);
+      const { body } = await postComment(event.id, noticeId, attendee.cookie).expect(201);
+
+      await request(app.getHttpServer()).delete(`/events/${event.id}`).set('Cookie', owner.cookie).expect(204);
+      await listComments(event.id, noticeId, attendee.cookie).expect(404);
+      await postComment(event.id, noticeId).expect(404);
+
+      await request(app.getHttpServer()).post(`/events/${event.id}/restore`).set('Cookie', owner.cookie).expect(200);
+      await listComments(event.id, noticeId, attendee.cookie).expect(200, { items: [body], nextCursor: null });
+    });
+
+    it('paginates from oldest to newest, breaks timestamp ties, and keeps IDs scoped to their parent', async () => {
+      const event = await createEvent();
+      const otherEvent = await createEvent();
+      const noticeId = await postNotice(event.id);
+      const otherNoticeId = await postNotice(event.id);
+      const createdAt = new Date();
+      const [newestId, ...tiedIds] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()].sort();
+      const commentData = { noticeId, body: 'Comment', authorId: owner.id };
+      await db.eventNoticeComment.createMany({ data: [
+        ...tiedIds.map(id => ({ ...commentData, id, createdAt })),
+        { ...commentData, id: newestId, createdAt: new Date(createdAt.getTime() + 1000) },
+      ] });
+      const { body: otherComment } = await postComment(event.id, otherNoticeId).expect(201);
+
+      const first = await listComments(event.id, noticeId).query({ limit: 2 }).expect(200);
+      expect(first.body.items.map(({ id }: { id: string }) => id)).toEqual(tiedIds.slice(0, 2));
+      expect(first.body.nextCursor).toBe(tiedIds[1]);
+      const second = await listComments(event.id, noticeId).query({ limit: 2, cursor: first.body.nextCursor }).expect(200);
+      expect(second.body.items.map(({ id }: { id: string }) => id)).toEqual([tiedIds[2], newestId]);
+      expect(second.body.nextCursor).toBeNull();
+
+      await listComments(event.id, noticeId).query({ cursor: otherComment.id }).expect(400);
+      await listComments(otherEvent.id, noticeId).expect(404);
+      await postComment(otherEvent.id, noticeId).expect(404);
+    });
+
+    it('waits for an in-flight membership removal before allowing a comment insert', async () => {
+      const event = await createEvent();
+      const noticeId = await postNotice(event.id);
+      let pendingStatus: Promise<number> | undefined;
+
+      await db.$transaction(async tx => {
+        const [backend] = await tx.$queryRaw<{ pid: number }[]>`
+          SELECT pg_backend_pid() AS pid FROM "Event" WHERE "id" = ${event.id}::uuid FOR NO KEY UPDATE`;
+        await tx.eventMember.delete({ where: { eventId_userId: { eventId: event.id, userId: attendee.id } } });
+        pendingStatus = postComment(event.id, noticeId, attendee.cookie).then(({ status }) => status);
+
+        await vi.waitFor(async () => {
+          const [activity] = await db.$queryRaw<{ blocked: boolean }[]>`
+            SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ${backend!.pid}::integer = ANY(pg_blocking_pids(pid))) AS blocked`;
+          expect(activity?.blocked).toBe(true);
+        }, { timeout: 5000 });
+      }, { timeout: 10_000 });
+
+      expect(await pendingStatus).toBe(404);
+      expect(await db.eventNoticeComment.count({ where: { noticeId } })).toBe(0);
+    }, 15_000);
+  });
 });

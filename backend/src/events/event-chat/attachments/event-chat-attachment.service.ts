@@ -3,12 +3,14 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { createHmac, randomUUID } from 'node:crypto';
+import type { CompleteMediaUploadDto } from '../../../common/dto/complete-media-upload.dto.js';
+import { type MediaUploadMetadata, validateUploadedType } from '../../../common/media/media-upload.js';
 import { isPrismaError, PRISMA_ERROR_CODES } from '../../../database/prisma-errors.js';
 import { EventChatService } from '../event-chat.service.js';
-import type { CompleteEventChatUploadDto, CreateEventChatUploadDto } from './dto/event-chat-upload.dto.js';
+import type { CreateEventChatUploadDto } from './dto/event-chat-upload.dto.js';
 import { EventChatAttachmentRepository } from './event-chat-attachment.repository.js';
 import { CHAT_ATTACHMENT_PREFIX, EventChatAttachmentStorage } from './event-chat-attachment.storage.js';
-import { chatUploadMetadata, type ChatUploadMetadata, validateChatUpload } from './event-chat-upload.js';
+import { chatUploadMetadata } from './event-chat-upload.js';
 
 const ORPHAN_MIN_AGE_MS = 60 * 60 * 1000;
 const VIEW_ONCE_LIFETIME_MS = 24 * 60 * 60 * 1000;
@@ -16,7 +18,7 @@ const UPLOAD_TOKEN_LIFETIME_SECONDS = 15 * 60;
 const UPLOAD_TOKEN_AUDIENCE = 'planora-chat-attachment-upload';
 const attachmentKey = /^event-chat\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/;
 
-type ChatUploadClaims = ChatUploadMetadata & {
+type ChatUploadClaims = MediaUploadMetadata & {
   id: string;
   eventId: string;
   senderId: string;
@@ -56,7 +58,7 @@ export class EventChatAttachmentService {
     return { id, url, method, expiresAt, uploadToken };
   }
 
-  async completeUpload(eventId: string, senderId: string, id: string, dto: CompleteEventChatUploadDto) {
+  async completeUpload(eventId: string, senderId: string, id: string, dto: CompleteMediaUploadDto) {
     const secret = this.requireUploadTokenSecret();
     const claims = await this.jwt.verifyAsync<ChatUploadClaims>(dto.uploadToken, {
       secret, algorithms: ['HS256'], audience: UPLOAD_TOKEN_AUDIENCE,
@@ -72,7 +74,7 @@ export class EventChatAttachmentService {
     const { contentType, fileName, sizeBytes, uploadId, viewOnce } = claims;
     const objectKey = `${CHAT_ATTACHMENT_PREFIX}${claims.eventId}/${claims.id}`;
     const bytes = await this.storage.completeDirectUpload(objectKey, uploadId, dto.etag, { contentType, sizeBytes });
-    await validateChatUpload(bytes, contentType);
+    await validateUploadedType(bytes, contentType);
 
     const uploadedAt = new Date();
     const expiresAt = viewOnce ? new Date(uploadedAt.getTime() + VIEW_ONCE_LIFETIME_MS) : undefined;

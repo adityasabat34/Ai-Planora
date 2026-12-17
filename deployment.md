@@ -19,6 +19,17 @@ Use the access cookie for all notice routes. The signed-in account must have com
 
 Each notice includes `id`, `eventId`, `authorId`, `title`, `body`, and `createdAt`. Attendees awaiting reconfirmation can read notices. A pending invitation grants no access. Missing or inaccessible events or notices return `404`. Invalid inputs return `400`, missing or invalid authentication returns `401`, and incomplete username setup returns `403`.
 
+### Notice comments
+
+The organizer and current attendees can post and list comments, including attendees awaiting reconfirmation. Both actions stay available after the event ends. Losing membership removes access to the thread. Existing comments stay visible to the organizer and remaining members. Moving the event to Trash hides the thread until the event is restored.
+
+| Route | Result |
+| --- | --- |
+| `POST /events/:eventId/notices/:noticeId/comments` | Send a plain-text `body` of 1–2,000 characters after trimming. Returns `201` with the saved comment. |
+| `GET /events/:eventId/notices/:noticeId/comments` | Returns `200` with `{ items, nextCursor }`, oldest comments first. The default `limit` is 20 and the maximum is 100. Use `nextCursor` as `cursor` to continue. |
+
+Each comment includes `id`, `noticeId`, `body`, `createdAt`, and its author's `id`, `fullName`, and `username` in `author`. An empty thread returns `items: []` and `nextCursor: null`. The same authentication and error statuses apply as for notices.
+
 ## Private chat attachments
 
 An `EventChatAttachment` belongs to one chat message. PostgreSQL stores the private object key, display file name, validated content type, size in bytes, and time R2 completed the upload. The parent message supplies the event and sender. Each upload request saves one file.

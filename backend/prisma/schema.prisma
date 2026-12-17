@@ -45,6 +45,7 @@ model User {
   reminders             Reminder[]
   notifications         Notification[]
   authoredEventNotices   EventNotice[]
+  noticeComments        EventNoticeComment[]
   sentChatMessages      EventChatMessage[]
   chatMessageRecipients EventChatMessageRecipient[]
 }
@@ -72,11 +73,27 @@ model Event {
   alerts            EventAlert[]
   notifications     Notification[]
   notices           EventNotice[]
+  photos            EventPhoto[]
   chatMessages      EventChatMessage[]
 
   @@index([ownerId, startTime])
   @@index([ownerId, deletedAt])
   @@index([deletedAt])
+}
+
+/// Metadata for one completed photo upload attached to an event.
+model EventPhoto {
+  id          String   @id @default(uuid()) @db.Uuid
+  eventId     String   @db.Uuid
+  objectKey   String   @unique
+  fileName    String   @db.VarChar(255)
+  contentType String   @db.VarChar(127)
+  sizeBytes   Int
+  uploadedAt  DateTime @db.Timestamptz
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId])
 }
 
 model EventScheduleRevision {
@@ -137,7 +154,23 @@ model EventNotice {
   event  Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
   author User  @relation(fields: [authorId], references: [id], onDelete: Cascade)
 
+  comments EventNoticeComment[]
+
   @@index([eventId, createdAt, id])
+  @@index([authorId])
+}
+
+model EventNoticeComment {
+  id        String   @id @default(uuid()) @db.Uuid
+  noticeId  String   @db.Uuid
+  authorId  String   @db.Uuid
+  body      String
+  createdAt DateTime @default(now()) @db.Timestamptz
+
+  notice EventNotice @relation(fields: [noticeId], references: [id], onDelete: Cascade)
+  author User        @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([noticeId, createdAt, id])
   @@index([authorId])
 }
 

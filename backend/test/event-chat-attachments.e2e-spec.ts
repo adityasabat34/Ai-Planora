@@ -10,6 +10,7 @@ import { PrismaService } from '../src/database/prisma.service.js';
 import { EventChatAttachmentService } from '../src/events/event-chat/attachments/event-chat-attachment.service.js';
 import { MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_IMAGE_BYTES } from '../src/events/event-chat/attachments/event-chat-upload.js';
 import { EventChatViewOnceService } from '../src/events/event-chat/attachments/view-once/event-chat-view-once.service.js';
+import { EventPhotosService } from '../src/events/event-photos/event-photos.service.js';
 import { EventsCleanupService } from '../src/events/events-cleanup.service.js';
 import { EVENT_TRASH_RETENTION_MS } from '../src/events/events.constants.js';
 import { EventsModule } from '../src/events/events.module.js';
@@ -26,7 +27,7 @@ const r2Endpoint = 'https://planora-test-account.r2.cloudflarestorage.com';
 const bucket = 'chat-images-test';
 const r2Host = `${bucket}.planora-test-account.r2.cloudflarestorage.com`;
 
-describe.runIf(testDatabaseUrl)('Event chat attachments with PostgreSQL', () => {
+describe.runIf(testDatabaseUrl)('Private chat attachments and event photos with PostgreSQL', () => {
   let app: INestApplication;
   let db: PrismaClient;
   const ownerId = randomUUID();
@@ -638,5 +639,142 @@ describe.runIf(testDatabaseUrl)('Event chat attachments with PostgreSQL', () => 
     beforeRead = async () => { await removeAttendee(event.id); };
     await openPhoto(photoPath, attendeeCookie).expect(404);
     expect(await db.eventChatViewOnceOpening.count({ where: { attachmentId } })).toBe(0);
+  });
+
+  describe('event photos', () => {
+    const gallery = (eventId: string) => `/events/${eventId}/photos`;
+    const uploads = (eventId: string) => `/events/${eventId}/photo-uploads`;
+    const requestPhotoUpload = (eventId: string, cookie = ownerCookie, sizeBytes = png.length) =>
+      request(app.getHttpServer()).post(uploads(eventId)).set('Cookie', cookie)
+        .send({ fileName: '../venue.txt', contentType: 'image/png', sizeBytes });
+    const completePhoto = (eventId: string, upload: { id: string; uploadToken: string }, etag: string, cookie = ownerCookie) =>
+      request(app.getHttpServer()).post(`${uploads(eventId)}/${upload.id}/completions`)
+        .set('Cookie', cookie).send({ uploadToken: upload.uploadToken, etag });
+    const removePhoto = (eventId: string, photoId: string, cookie = ownerCookie) =>
+      request(app.getHttpServer()).delete(`${gallery(eventId)}/${photoId}`).set('Cookie', cookie);
+
+    async function stagePhoto(eventId: string, bytes = png) {
+      const { body: upload } = await requestPhotoUpload(eventId, ownerCookie, bytes.length).expect(201);
+      const etag = await putFile(upload, bytes);
+      return { upload, etag };
+    }
+
+    it('starts with an empty gallery and lets the organizer add a photo before the event starts', async () => {
+      const now = Date.now();
+      const event = await db.event.create({ data: {
+        ownerId, title: 'Personal event', startTime: new Date(now + 60_000), endTime: new Date(now + 120_000),
+      } });
+      await get(gallery(event.id), ownerCookie).expect(200, []);
+
+      const { upload, etag } = await stagePhoto(event.id);
+      const putLifetime = Number(new URL(upload.url).searchParams.get('X-Amz-Expires'));
+      expect(putLifetime).toBeGreaterThan(0);
+      expect(putLifetime).toBeLessThanOrEqual(120);
+      const { body: photo } = await completePhoto(event.id, upload, etag)
+        .expect('Location', `${gallery(event.id)}/${upload.id}`).expect(201);
+      expect(photo).toEqual({
+        id: upload.id, eventId: event.id, fileName: 'venue.png', contentType: 'image/png',
+        sizeBytes: png.length, uploadedAt: expect.any(String),
+      });
+      await completePhoto(event.id, upload, etag).expect(201, photo);
+
+      await addMember(event.id, attendeeId);
+      await get(gallery(event.id), attendeeCookie).expect(200, [photo]);
+      const preview = await get(`${gallery(event.id)}/${photo.id}`, attendeeCookie).expect(302).expect('Cache-Control', 'no-store');
+      const previewUrl = new URL(preview.headers.location);
+      expect(previewUrl.searchParams.get('X-Amz-Expires')).toBe('60');
+      expect(previewUrl.searchParams.get('response-content-disposition')).toBe('inline');
+      expect(Buffer.from(await (await fetch(previewUrl)).arrayBuffer())).toEqual(png);
+
+      await get(gallery(event.id), outsiderCookie).expect(404);
+      await get(`${gallery(event.id)}/${photo.id}`, outsiderCookie).expect(404);
+      expect(await db.eventChatMessage.count({ where: { eventId: event.id } })).toBe(0);
+    });
+
+    it('limits upload initiation and completion to the organizer while the event is active', async () => {
+      const event = await createEvent();
+      await requestPhotoUpload(event.id, attendeeCookie).expect(404);
+      await requestPhotoUpload(event.id, outsiderCookie).expect(404);
+      const { upload, etag } = await stagePhoto(event.id);
+      await completePhoto(event.id, upload, etag, attendeeCookie).expect(404);
+
+      beforeRead = async () => {
+        await db.event.update({ where: { id: event.id }, data: { endTime: new Date(Date.now() - 1) } });
+      };
+      await completePhoto(event.id, upload, etag).expect(409);
+      await requestPhotoUpload(event.id).expect(409);
+      await get(gallery(event.id), attendeeCookie).expect(200, []);
+    });
+
+    it('enforces the 3 MB limit at initiation and verifies the stored size and image bytes', async () => {
+      const event = await createEvent();
+      await requestPhotoUpload(event.id, ownerCookie, 3_000_001).expect(400);
+      const { body: wrongSize } = await requestPhotoUpload(event.id, ownerCookie, png.length - 1).expect(201);
+      const pngTag = await putFile(wrongSize, png);
+      await completePhoto(event.id, wrongSize, pngTag).expect(409);
+
+      const mislabeled = await stagePhoto(event.id, pdf);
+      await completePhoto(event.id, mislabeled.upload, mislabeled.etag).expect(415);
+      await get(gallery(event.id), ownerCookie).expect(200, []);
+    });
+
+    it('serializes concurrent completions for the fifth slot and lets the organizer free that slot', async () => {
+      const event = await createEvent();
+      await db.eventPhoto.createMany({ data: Array.from({ length: 4 }, () => ({
+        eventId: event.id, objectKey: `event-photos/${event.id}/${randomUUID()}`, fileName: 'venue.png',
+        contentType: 'image/png', sizeBytes: png.length, uploadedAt: new Date(),
+      })) });
+      const staged = await Promise.all([stagePhoto(event.id), stagePhoto(event.id)]);
+      let releaseReads!: () => void;
+      const bothReads = new Promise<void>(resolve => { releaseReads = resolve; });
+      beforeRead = async () => {
+        if (readRequests === 2) releaseReads();
+        await bothReads;
+      };
+      const results = await Promise.all(staged.map(({ upload, etag }) => completePhoto(event.id, upload, etag).timeout(5000)))
+        .finally(() => { releaseReads(); beforeRead = undefined; });
+      expect(results.map(({ status }) => status).sort((left, right) => left - right)).toEqual([201, 409]);
+      const { body: saved } = results.find(({ status }) => status === 201)!;
+      expect(await db.eventPhoto.count({ where: { eventId: event.id } })).toBe(5);
+      await requestPhotoUpload(event.id).expect(409);
+      await removePhoto(event.id, saved.id, attendeeCookie).expect(404);
+      await removePhoto(event.id, saved.id).expect(204);
+      await requestPhotoUpload(event.id).expect(201);
+    }, 15_000);
+
+    it('keeps existing photos viewable after the event ends and hides them after access loss or deletion', async () => {
+      const event = await createEvent();
+      const { upload, etag } = await stagePhoto(event.id);
+      const { body: photo } = await completePhoto(event.id, upload, etag).expect(201);
+      await db.event.update({ where: { id: event.id }, data: { endTime: new Date(Date.now() - 1) } });
+
+      await get(`${gallery(event.id)}/${photo.id}`, attendeeCookie).expect(302);
+      await completePhoto(event.id, upload, etag).expect(201, photo);
+      await removeAttendee(event.id);
+      await get(gallery(event.id), attendeeCookie).expect(404);
+      await get(`${gallery(event.id)}/${photo.id}`, attendeeCookie).expect(404);
+
+      await request(app.getHttpServer()).delete(`/events/${event.id}`).set('Cookie', ownerCookie).expect(204);
+      await get(gallery(event.id), ownerCookie).expect(404);
+      await request(app.getHttpServer()).post(`/events/${event.id}/restore`).set('Cookie', ownerCookie).expect(200);
+      await get(gallery(event.id), ownerCookie).expect(200, [photo]);
+    });
+
+    it('cleans up a deleted photo after a storage failure and rejects replay of its upload token', async () => {
+      const event = await createEvent();
+      const { upload, etag } = await stagePhoto(event.id);
+      await completePhoto(event.id, upload, etag).expect(201);
+      const key = `event-photos/${event.id}/${upload.id}`;
+      rejectDelete = true;
+      await removePhoto(event.id, upload.id).expect(204);
+      await completePhoto(event.id, upload, etag).expect(409);
+      await get(gallery(event.id), ownerCookie).expect(200, []);
+      expect(objects.has(key)).toBe(true);
+
+      rejectDelete = false;
+      objects.get(key)!.lastModified = new Date(Date.now() - 61 * 60 * 1000);
+      await app.get(EventPhotosService).cleanupUnreferenced();
+      expect(objects.has(key)).toBe(false);
+    });
   });
 });

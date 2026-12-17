@@ -4,8 +4,9 @@ import {
 import type { Response } from 'express';
 import { AccessTokenGuard } from '../../../auth/access-token.guard.js';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator.js';
+import { CompleteMediaUploadDto } from '../../../common/dto/complete-media-upload.dto.js';
 import { UsernameRequiredGuard } from '../../../users/username-required.guard.js';
-import { CompleteEventChatUploadDto, CreateEventChatUploadDto } from './dto/event-chat-upload.dto.js';
+import { CreateEventChatUploadDto } from './dto/event-chat-upload.dto.js';
 import { EventChatAttachmentService } from './event-chat-attachment.service.js';
 
 @Controller('events/:eventId/messages')
@@ -32,7 +33,7 @@ export class EventChatAttachmentController {
     @Param('eventId', ParseUUIDPipe) eventId: string,
     @Param('attachmentId', ParseUUIDPipe) attachmentId: string,
     @CurrentUser('id') senderId: string,
-    @Body(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })) dto: CompleteEventChatUploadDto,
+    @Body(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })) dto: CompleteMediaUploadDto,
     @Res({ passthrough: true }) response: Response,
   ) {
     const message = await this.attachments.completeUpload(eventId, senderId, attachmentId, dto);

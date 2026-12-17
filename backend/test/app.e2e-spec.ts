@@ -49,7 +49,7 @@ describe('AppController (e2e)', () => {
   it('registers the cleanup and outbox dispatch jobs', () => {
     const jobs = app.get(SchedulerRegistry).getCronJobs();
     expect([...jobs.keys()].sort()).toEqual([
-      'chat-attachment-cleanup', 'expired-event-cleanup', 'outbox-dispatch', 'view-once-photo-cleanup',
+      'chat-attachment-cleanup', 'event-photo-cleanup', 'expired-event-cleanup', 'outbox-dispatch', 'view-once-photo-cleanup',
     ]);
   });
 
