@@ -29,6 +29,6 @@ import { OAuth2Client } from 'google-auth-library';
         GoogleAuthService, GoogleIdentityService,
         { provide: OAuth2Client, useFactory: () => new OAuth2Client() },
     ],
-    exports: [AccessTokenGuard, AuthTokensService],
+    exports: [AccessTokenGuard, AuthTokensService, JwtModule],
 })
 export class AuthModule { }

@@ -118,7 +118,7 @@ describe('Event chat API', () => {
 
   it('returns a canonical location and saves the original recipients with the message', async () => {
     findEvent.mockResolvedValue({
-      ownerId, endTime: new Date(Date.now() + 60_000),
+      id: eventId, ownerId, endTime: new Date(Date.now() + 60_000),
       members: [{ userId: ownerId }, { userId: user.id }],
     });
 
@@ -151,7 +151,7 @@ describe('Event chat API', () => {
   });
 
   it('rejects posting after the event ends', async () => {
-    findEvent.mockResolvedValue({ ownerId, endTime: new Date(Date.now() - 60_000), members: [{ userId: user.id }] });
+    findEvent.mockResolvedValue({ id: eventId, ownerId, endTime: new Date(Date.now() - 60_000), members: [{ userId: user.id }] });
     await send({ text: message.text }).expect(409);
     expect(createMessage).not.toHaveBeenCalled();
   });

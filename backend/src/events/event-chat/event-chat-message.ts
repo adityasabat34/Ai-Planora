@@ -7,6 +7,7 @@ export const chatAttachmentSelect = {
 } satisfies Prisma.EventChatAttachmentSelect;
 
 export type RegularChatAttachment = Prisma.EventChatAttachmentGetPayload<{ select: typeof chatAttachmentSelect }>;
+export type NewChatAttachment = RegularChatAttachment & { objectKey: string };
 type ViewOnceStatus = 'SENT' | 'AVAILABLE' | 'OPENED' | 'EXPIRED' | 'UNAVAILABLE';
 type ViewOnceAttachment = { id: string; viewOnce: { expiresAt: Date; status: ViewOnceStatus } };
 type ChatAttachment = (RegularChatAttachment & { viewOnce?: never }) | ViewOnceAttachment;

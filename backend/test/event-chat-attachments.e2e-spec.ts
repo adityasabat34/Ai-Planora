@@ -3,13 +3,13 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { io, type Socket } from 'socket.io-client';
 import request from 'supertest';
 import { PrismaService } from '../src/database/prisma.service.js';
-import { EventChatAttachmentService } from '../src/events/event-chat/event-chat-attachment.service.js';
-import { MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_IMAGE_BYTES } from '../src/events/event-chat/event-chat-upload.js';
-import { EventChatViewOnceService } from '../src/events/event-chat/event-chat-view-once.service.js';
+import { EventChatAttachmentService } from '../src/events/event-chat/attachments/event-chat-attachment.service.js';
+import { MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_IMAGE_BYTES } from '../src/events/event-chat/attachments/event-chat-upload.js';
+import { EventChatViewOnceService } from '../src/events/event-chat/attachments/view-once/event-chat-view-once.service.js';
 import { EventsCleanupService } from '../src/events/events-cleanup.service.js';
 import { EVENT_TRASH_RETENTION_MS } from '../src/events/events.constants.js';
 import { EventsModule } from '../src/events/events.module.js';
@@ -40,12 +40,11 @@ describe.runIf(testDatabaseUrl)('Event chat attachments with PostgreSQL', () => 
   let socketUrl: string;
   const sockets = new Set<Socket>();
   const objects = new Map<string, { bytes: Buffer; headers: Headers; lastModified: Date }>();
-  let afterUpload: (() => Promise<void>) | undefined;
+  const pendingUploads = new Map<string, { key: string; headers: Headers; part?: { bytes: Buffer; etag: string } }>();
   let beforeRead: (() => Promise<void>) | undefined;
-  let rejectUpload = false;
+  let rejectCompletion = false;
   let rejectRead = false;
   let rejectDelete = false;
-  let uploadRequests = 0;
   let readRequests = 0;
 
   beforeAll(async () => {
@@ -73,12 +72,11 @@ describe.runIf(testDatabaseUrl)('Event chat attachments with PostgreSQL', () => 
 
   beforeEach(() => {
     objects.clear();
-    afterUpload = undefined;
+    pendingUploads.clear();
     beforeRead = undefined;
-    rejectUpload = false;
+    rejectCompletion = false;
     rejectRead = false;
     rejectDelete = false;
-    uploadRequests = 0;
     readRequests = 0;
     // The real S3 driver signs and formats the requests. Only the R2 transport is mocked.
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -86,12 +84,34 @@ describe.runIf(testDatabaseUrl)('Event chat attachments with PostgreSQL', () => 
       const url = new URL(req.url);
       if (url.hostname !== r2Host) throw new Error('Unexpected storage request');
       const key = decodeURIComponent(url.pathname.slice(1));
-      if (req.method === 'PUT') {
-        uploadRequests++;
-        if (rejectUpload) return new Response('<Error><Code>AccessDenied</Code></Error>', { status: 403 });
-        objects.set(key, { bytes: Buffer.from(await req.arrayBuffer()), headers: req.headers, lastModified: new Date() });
-        await afterUpload?.();
-        return new Response(null, { headers: { etag: '"test-image"' } });
+      const uploadId = url.searchParams.get('uploadId');
+      if (req.method === 'POST' && url.searchParams.has('uploads')) {
+        const id = randomUUID();
+        pendingUploads.set(id, { key, headers: req.headers });
+        return new Response(`<InitiateMultipartUploadResult><UploadId>${id}</UploadId></InitiateMultipartUploadResult>`);
+      }
+      if (uploadId) {
+        const pending = pendingUploads.get(uploadId);
+        if (!pending || pending.key !== key) return new Response('<Error><Code>NoSuchUpload</Code></Error>', { status: 404 });
+        if (req.method === 'PUT') {
+          const bytes = Buffer.from(await req.arrayBuffer());
+          const etag = `"${createHash('md5').update(bytes).digest('hex')}"`;
+          pending.part = { bytes, etag };
+          return new Response(null, { headers: { etag } });
+        }
+        if (req.method === 'POST') {
+          if (rejectCompletion) return new Response('<Error><Code>AccessDenied</Code></Error>', { status: 403 });
+          const xml = await req.text();
+          const upload = pendingUploads.get(uploadId);
+          if (!upload) return new Response('<Error><Code>NoSuchUpload</Code></Error>', { status: 404 });
+          const { part } = upload;
+          if (!part || !xml.includes(part.etag.replaceAll('"', '&quot;'))) {
+            return new Response('<Error><Code>InvalidPart</Code></Error>', { status: 400 });
+          }
+          pendingUploads.delete(uploadId);
+          objects.set(key, { bytes: part.bytes, headers: pending.headers, lastModified: new Date() });
+          return new Response('<CompleteMultipartUploadResult/>');
+        }
       }
       if (req.method === 'DELETE') {
         if (rejectDelete) return new Response('<Error><Code>AccessDenied</Code></Error>', { status: 403 });
@@ -104,12 +124,16 @@ describe.runIf(testDatabaseUrl)('Event chat attachments with PostgreSQL', () => 
         return new Response(`<ListBucketResult><IsTruncated>false</IsTruncated>${entries.join('')}</ListBucketResult>`);
       }
       const file = objects.get(key);
+      if (req.method === 'HEAD' && file) return new Response(null, { headers: {
+        'Content-Type': file.headers.get('Content-Type')!, 'Content-Length': String(file.bytes.length),
+      } });
       if (req.method === 'GET' && file) {
         readRequests++;
         if (rejectRead) return new Response('<Error><Code>AccessDenied</Code></Error>', { status: 403 });
         await beforeRead?.();
         return new Response(new Uint8Array(file.bytes), { headers: {
           'Content-Type': file.headers.get('Content-Type')!,
+          'Content-Length': String(file.bytes.length),
           'Content-Disposition': url.searchParams.get('response-content-disposition')
             ?? file.headers.get('Content-Disposition')!,
         } });
@@ -145,17 +169,26 @@ describe.runIf(testDatabaseUrl)('Event chat attachments with PostgreSQL', () => 
     } });
   }
 
-  const imagePath = (eventId: string) => `/events/${eventId}/messages/images`;
-  const upload = (eventId: string, cookie = ownerCookie, bytes = png) => request(app.getHttpServer())
-    .post(imagePath(eventId)).set('Cookie', cookie).attach('image', bytes, {
-      filename: 'my trip.txt', contentType: 'application/octet-stream',
-    });
-  const uploadAttachment = (eventId: string, bytes: Buffer, cookie = ownerCookie) => request(app.getHttpServer())
-    .post(`/events/${eventId}/messages/attachments`).set('Cookie', cookie)
-    .attach('file', bytes, { filename: 'trip file.txt', contentType: 'application/octet-stream' });
-  const uploadViewOnce = (eventId: string, bytes = png) => request(app.getHttpServer())
-    .post(`/events/${eventId}/messages/view-once-photos`).set('Cookie', ownerCookie)
-    .attach('image', bytes, { filename: 'private photo.png', contentType: 'image/png' });
+  const directUploadsPath = (eventId: string) => `/events/${eventId}/messages/attachment-uploads`;
+  const requestUpload = (eventId: string, cookie: string, data: object) => request(app.getHttpServer())
+    .post(directUploadsPath(eventId)).set('Cookie', cookie).send(data);
+  const completeUpload = (eventId: string, cookie: string, upload: { id: string; uploadToken: string }, etag: string) =>
+    request(app.getHttpServer()).post(`${directUploadsPath(eventId)}/${upload.id}/completions`)
+      .set('Cookie', cookie).send({ uploadToken: upload.uploadToken, etag });
+  async function putFile(upload: { url: string; method: 'PUT' }, bytes: Buffer) {
+    const response = await fetch(upload.url, { method: upload.method, body: new Uint8Array(bytes) });
+    expect(response.ok).toBe(true);
+    return response.headers.get('etag')!;
+  }
+  async function sendAttachment(
+    eventId: string, bytes: Buffer, contentType: string, { cookie = ownerCookie, fileName = 'my trip.txt', viewOnce = false } = {},
+  ) {
+    const { body: upload } = await requestUpload(eventId, cookie, {
+      fileName, contentType, sizeBytes: bytes.length, viewOnce,
+    }).expect(201);
+    const etag = await putFile(upload, bytes);
+    return completeUpload(eventId, cookie, upload, etag).expect(201).expect('Cache-Control', 'no-store');
+  }
   const openPhoto = (path: string, cookie: string) => request(app.getHttpServer()).post(`${path}/openings`).set('Cookie', cookie);
   const markSeen = (path: string, cookie: string) => request(app.getHttpServer()).put(`${path}/seen`).set('Cookie', cookie);
   const addMember = (eventId: string, userId: string) =>
@@ -180,7 +213,7 @@ describe.runIf(testDatabaseUrl)('Event chat attachments with PostgreSQL', () => 
 
   it('saves a verified image and redirects authorized downloads straight to R2 for 60 seconds', async () => {
     const event = await createEvent();
-    const response = await upload(event.id, attendeeCookie).expect(201).expect('Cache-Control', 'no-store');
+    const response = await sendAttachment(event.id, png, 'image/png', { cookie: attendeeCookie });
     const [attachment] = response.body.attachments;
     const path = `/events/${event.id}/messages/${response.body.id}`;
     expect(response.headers.location).toBe(path);
@@ -243,9 +276,9 @@ describe.runIf(testDatabaseUrl)('Event chat attachments with PostgreSQL', () => 
   });
 
   it.each([
-    ['image', (eventId: string) => upload(eventId)],
-    ['video', (eventId: string) => uploadAttachment(eventId, mp4)],
-  ] as const)('sends a committed %s to joined devices without refreshing text unread counts', async (_, post) => {
+    ['image/png', png],
+    ['video/mp4', mp4],
+  ] as const)('sends a committed %s to joined devices without refreshing text unread counts', async (mime, bytes) => {
     const event = await createEvent();
     const [sender, recipient, otherTab, outsider] = await Promise.all([
       connectSocket(ownerCookie), connectSocket(attendeeCookie), connectSocket(attendeeCookie), connectSocket(outsiderCookie),
@@ -262,7 +295,7 @@ describe.runIf(testDatabaseUrl)('Event chat attachments with PostgreSQL', () => 
     outsider.on('chat:message', unrelatedMessages);
     const unreadLookup = vi.spyOn(app.get(NotificationsService), 'unreadChatUpdates');
 
-    const response = await post(event.id).expect(201);
+    const response = await sendAttachment(event.id, bytes, mime);
     const { deliveryStatus, ...recipientMessage } = response.body;
     expect(deliveryStatus).toBe('PENDING');
     await vi.waitFor(() => {
@@ -302,7 +335,7 @@ describe.runIf(testDatabaseUrl)('Event chat attachments with PostgreSQL', () => 
     ['PDF', pdf, 'application/pdf', 'pdf'],
   ] as const)('stores a %s with verified metadata and issues private preview and download links', async (_, bytes, mime, extension) => {
     const event = await createEvent();
-    const sent = await uploadAttachment(event.id, bytes, attendeeCookie).expect(201).expect('Cache-Control', 'no-store');
+    const sent = await sendAttachment(event.id, bytes, mime, { cookie: attendeeCookie, fileName: 'trip file.txt' });
     const [attachment] = sent.body.attachments;
     expect(attachment).toEqual({
       id: expect.any(String), fileName: `trip file.${extension}`, contentType: mime,
@@ -328,73 +361,119 @@ describe.runIf(testDatabaseUrl)('Event chat attachments with PostgreSQL', () => 
     }
   });
 
-  it('rejects unsupported and oversized attachments and accepts exactly 10 MB in one storage request', async () => {
+  it('accepts images and videos at their respective size limits', async () => {
     const event = await createEvent();
-    const ended = await createEvent(true);
-    await uploadAttachment(event.id, pdf, outsiderCookie).expect(404);
-    await uploadAttachment(ended.id, mp4).expect(409);
-    await upload(event.id, ownerCookie, pdf).expect(415);
-    await request(app.getHttpServer()).post(`/events/${event.id}/messages/attachments`).set('Cookie', ownerCookie)
-      .attach('file', Buffer.from('ordinary text'), { filename: 'spoof.pdf', contentType: 'application/pdf' }).expect(415);
-
-    const oversizedImage = Buffer.alloc(MAX_CHAT_IMAGE_BYTES + 1);
-    png.copy(oversizedImage);
-    await uploadAttachment(event.id, oversizedImage).expect(413);
-    await uploadAttachment(event.id, Buffer.alloc(MAX_CHAT_ATTACHMENT_BYTES + 1)).expect(413);
-    expect(uploadRequests).toBe(0);
-    expect(await db.eventChatMessage.count({ where: { eventId: event.id } })).toBe(0);
-
+    const largestImage = Buffer.alloc(MAX_CHAT_IMAGE_BYTES);
+    png.copy(largestImage);
+    const image = await sendAttachment(event.id, largestImage, 'image/png');
+    expect(image.body.attachments[0].sizeBytes).toBe(MAX_CHAT_IMAGE_BYTES);
     const largestVideo = Buffer.alloc(MAX_CHAT_ATTACHMENT_BYTES);
     mp4.copy(largestVideo);
-    const accepted = await uploadAttachment(event.id, largestVideo).expect(201);
-    expect(accepted.body.attachments[0].sizeBytes).toBe(MAX_CHAT_ATTACHMENT_BYTES);
-    expect(uploadRequests).toBe(1);
+    const video = await sendAttachment(event.id, largestVideo, 'video/mp4');
+    expect(video.body.attachments[0].sizeBytes).toBe(MAX_CHAT_ATTACHMENT_BYTES);
   });
 
-  it('rejects missing, oversized, and spoofed images and blocks uploads outside an open chat', async () => {
+  it('returns 404 for the retired upload routes', async () => {
     const event = await createEvent();
-    const ended = await createEvent(true);
-    await upload(event.id, '').expect(401);
-    await upload(event.id, outsiderCookie).expect(404);
-    await upload(ended.id).expect(409);
-    await request(app.getHttpServer()).post(imagePath(event.id)).set('Cookie', ownerCookie).expect(400);
-    await upload(event.id, ownerCookie, Buffer.alloc(MAX_CHAT_IMAGE_BYTES + 1)).expect(413);
-    await request(app.getHttpServer()).post(imagePath(event.id)).set('Cookie', ownerCookie)
-      .attach('image', Buffer.from('not an image'), { filename: 'fake.png', contentType: 'image/png' }).expect(415);
-    expect(uploadRequests).toBe(0);
-    expect(await db.eventChatMessage.count({ where: { eventId: event.id } })).toBe(0);
-    const boundaryImage = Buffer.alloc(MAX_CHAT_IMAGE_BYTES);
-    png.copy(boundaryImage);
-    const accepted = await upload(event.id, ownerCookie, boundaryImage).expect(201);
-    expect(accepted.body.attachments[0].sizeBytes).toBe(MAX_CHAT_IMAGE_BYTES);
-  });
-
-  it('deletes the uploaded file if membership changes before the message commits', async () => {
-    const event = await createEvent();
-    afterUpload = async () => { await removeAttendee(event.id); };
-    await upload(event.id, attendeeCookie).expect(404);
-    expect(uploadRequests).toBe(1);
-    expect(objects.size).toBe(0);
+    for (const route of ['images', 'attachments', 'view-once-photos']) {
+      await request(app.getHttpServer()).post(`/events/${event.id}/messages/${route}`).set('Cookie', ownerCookie).expect(404);
+    }
+    expect(pendingUploads.size).toBe(0);
     expect(await db.eventChatMessage.count({ where: { eventId: event.id } })).toBe(0);
   });
 
-  it('returns a temporary error when R2 refuses an upload and leaves the chat unchanged', async () => {
+  it('returns a temporary error when R2 refuses completion and leaves the chat unchanged', async () => {
     const event = await createEvent();
     const recipient = await connectSocket(attendeeCookie);
     expect(await joinChat(recipient, event.id)).toEqual({ ok: true });
     const images = vi.fn();
     recipient.on('chat:message', images);
-    rejectUpload = true;
-    await upload(event.id).expect(503);
+    const { body: upload } = await requestUpload(event.id, ownerCookie, {
+      fileName: 'photo.png', contentType: 'image/png', sizeBytes: png.length,
+    }).expect(201);
+    const etag = await putFile(upload, png);
+    rejectCompletion = true;
+    await completeUpload(event.id, ownerCookie, upload, etag).expect(503);
     expect(await joinChat(recipient, event.id)).toEqual({ ok: true });
     expect(images).not.toHaveBeenCalled();
     expect(objects.size).toBe(0);
     expect(await db.eventChatMessage.count({ where: { eventId: event.id } })).toBe(0);
   });
 
+  it.each([
+    ['image/png', false, png], ['video/mp4', false, mp4], ['video/webm', false, webm],
+    ['application/pdf', false, pdf], ['image/png', true, png],
+  ] as const)('posts one message for a direct %s upload with viewOnce=%s', async (mime, viewOnce, bytes) => {
+    const event = await createEvent();
+    const { body: upload } = await requestUpload(event.id, ownerCookie, {
+      fileName: 'trip.txt', contentType: mime, sizeBytes: bytes.length, viewOnce,
+    }).expect(201).expect('Cache-Control', 'no-store');
+    const url = new URL(upload.url);
+    expect(url.hostname).toBe(r2Host);
+    expect(url.searchParams.get('partNumber')).toBe('1');
+    expect(url.searchParams.get('X-Amz-Expires')).toBe('300');
+    expect(url.searchParams.get('X-Amz-SignedHeaders')).toBe('content-length;host');
+    expect(url.searchParams.get('X-Amz-Signature')).toMatch(/^[a-f0-9]{64}$/);
+    expect(upload.method).toBe('PUT');
+    expect(objects.size).toBe(0);
+
+    const etag = await putFile(upload, bytes);
+    expect(objects.size).toBe(0);
+    expect(await db.eventChatMessage.count({ where: { eventId: event.id } })).toBe(0);
+    await completeUpload(event.id, attendeeCookie, upload, etag).expect(404);
+    const attempts = await Promise.all([
+      completeUpload(event.id, ownerCookie, upload, etag).expect(201),
+      completeUpload(event.id, ownerCookie, upload, etag).expect(201),
+    ]);
+    expect(attempts[1].body.id).toBe(attempts[0].body.id);
+    expect(await db.eventChatMessage.count({ where: { eventId: event.id } })).toBe(1);
+    expect((await fetch(url, { method: upload.method, body: new Uint8Array(bytes) })).status).toBe(404);
+    const [attachment] = attempts[0].body.attachments;
+    expect(attachment.id).toBe(upload.id);
+    if (viewOnce) {
+      expect(attachment.viewOnce.status).toBe('SENT');
+      const path = `${attempts[0].headers.location}/attachments/${attachment.id}`;
+      await get(`${path}/download`, attendeeCookie).expect(404);
+      await openPhoto(path, attendeeCookie).expect(200);
+      await openPhoto(path, attendeeCookie).expect(409);
+    } else {
+      expect(attachment.contentType).toBe(mime);
+      expect(attachment.sizeBytes).toBe(bytes.length);
+    }
+  });
+
+  it('rejects invalid direct uploads and rechecks chat access before publishing', async () => {
+    const event = await createEvent();
+    const ended = await createEvent(true);
+    const metadata = { fileName: 'photo.png', contentType: 'image/png', sizeBytes: png.length };
+    await requestUpload(event.id, '', metadata).expect(401);
+    await requestUpload(event.id, outsiderCookie, metadata).expect(404);
+    await requestUpload(ended.id, ownerCookie, metadata).expect(409);
+    await requestUpload(event.id, attendeeCookie, {}).expect(400);
+    await requestUpload(event.id, attendeeCookie, { ...metadata, sizeBytes: -1 }).expect(400);
+    await requestUpload(event.id, attendeeCookie, { ...metadata, sizeBytes: MAX_CHAT_IMAGE_BYTES + 1 }).expect(413);
+    await requestUpload(event.id, attendeeCookie, {
+      ...metadata, contentType: 'video/mp4', sizeBytes: MAX_CHAT_ATTACHMENT_BYTES + 1,
+    }).expect(413);
+    await requestUpload(event.id, attendeeCookie, { ...metadata, contentType: 'application/pdf', viewOnce: true }).expect(415);
+    expect(pendingUploads.size).toBe(0);
+
+    const { body: invalid } = await requestUpload(event.id, ownerCookie, metadata).expect(201);
+    const wrongType = Buffer.alloc(png.length);
+    pdf.copy(wrongType);
+    await completeUpload(event.id, ownerCookie, invalid, await putFile(invalid, wrongType)).expect(415);
+
+    const { body: valid } = await requestUpload(event.id, attendeeCookie, metadata).expect(201);
+    const etag = await putFile(valid, png);
+    // Revoke access after R2 completes, while the API is verifying bytes and before the database write.
+    beforeRead = async () => { await removeAttendee(event.id); };
+    await completeUpload(event.id, attendeeCookie, valid, etag).expect(404);
+    expect(await db.eventChatMessage.count({ where: { eventId: event.id } })).toBe(0);
+  });
+
   it('cleans up orphaned objects and permanently deleted event files', async () => {
     const event = await createEvent();
-    await upload(event.id).expect(201);
+    await sendAttachment(event.id, png, 'image/png');
     const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
     const [retainedKey, retained] = [...objects][0]!;
     retained.lastModified = old;
@@ -435,7 +514,8 @@ describe.runIf(testDatabaseUrl)('Event chat attachments with PostgreSQL', () => 
     otherRecipient.on('chat:view-once-opened', otherOpenings);
     senderTab.on('chat:seen-receipt', otherSeen);
 
-    const sent = await uploadViewOnce(event.id).expect(201);
+    const sent = await sendAttachment(event.id, png, 'image/png', { viewOnce: true });
+    const readsBeforeOpen = readRequests;
     const messageId: string = sent.body.id;
     const attachmentId: string = sent.body.attachments[0].id;
     const messagePath = `/events/${event.id}/messages/${messageId}`;
@@ -462,7 +542,7 @@ describe.runIf(testDatabaseUrl)('Event chat attachments with PostgreSQL', () => 
     expect((await get(messagePath, outsiderCookie).expect(200)).body.attachments[0].viewOnce.status).toBe('UNAVAILABLE');
     await openPhoto(photoPath, outsiderCookie).expect(404);
     await markSeen(photoPath, attendeeCookie).expect(404);
-    expect(readRequests).toBe(0);
+    expect(readRequests).toBe(readsBeforeOpen);
     expect(await recipient.timeout(3000).emitWithAck('chat:ack-delivery', { eventId: event.id, messageId }))
       .toMatchObject({ ok: true });
     expect(await recipient.timeout(3000).emitWithAck('chat:ack-read', { eventId: event.id, messageId }))
@@ -472,7 +552,7 @@ describe.runIf(testDatabaseUrl)('Event chat attachments with PostgreSQL', () => 
     let releaseReads!: () => void;
     const bothReads = new Promise<void>(resolve => { releaseReads = resolve; });
     beforeRead = async () => {
-      if (readRequests === 2) releaseReads();
+      if (readRequests === readsBeforeOpen + 2) releaseReads();
       await bothReads;
     };
     const attempts = await Promise.all([
@@ -516,7 +596,7 @@ describe.runIf(testDatabaseUrl)('Event chat attachments with PostgreSQL', () => 
   it('denies new openings at expiry and preserves placeholders and receipts through R2 deletion', async () => {
     const event = await createEvent();
     await addMember(event.id, otherId);
-    const sent = await uploadViewOnce(event.id).expect(201);
+    const sent = await sendAttachment(event.id, png, 'image/png', { viewOnce: true });
     const messageId: string = sent.body.id;
     const attachmentId: string = sent.body.attachments[0].id;
     const messagePath = `/events/${event.id}/messages/${messageId}`;
@@ -548,8 +628,7 @@ describe.runIf(testDatabaseUrl)('Event chat attachments with PostgreSQL', () => 
 
   it('leaves the opening unused if R2 fails or the recipient loses access while loading the photo', async () => {
     const event = await createEvent();
-    await uploadViewOnce(event.id, pdf).expect(415);
-    const sent = await uploadViewOnce(event.id).expect(201);
+    const sent = await sendAttachment(event.id, png, 'image/png', { viewOnce: true });
     const attachmentId: string = sent.body.attachments[0].id;
     const photoPath = `/events/${event.id}/messages/${sent.body.id}/attachments/${attachmentId}`;
     rejectRead = true;

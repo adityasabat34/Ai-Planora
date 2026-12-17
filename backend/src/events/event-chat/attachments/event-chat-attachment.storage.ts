@@ -1,7 +1,8 @@
-import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { S3Disk } from '@nestjs/storage';
-import { MAX_CHAT_ATTACHMENT_BYTES } from './event-chat-upload.js';
+import { S3Disk, StorageFileNotFoundError, StorageMultipartUploadError } from '@nestjs/storage';
+import { buffer } from 'node:stream/consumers';
+import type { ChatUploadMetadata } from './event-chat-upload.js';
 
 const CHAT_ATTACHMENT_LINK_LIFETIME = '60s';
 export const CHAT_ATTACHMENT_PREFIX = 'event-chat/';
@@ -29,8 +30,6 @@ export class EventChatAttachmentStorage {
       bucket,
       region: 'auto',
       credentials: { accessKeyId, secretAccessKey },
-      // Every attachment fits in a single R2 PUT.
-      multipart: { partSize: MAX_CHAT_ATTACHMENT_BYTES },
       timeout: '10s',
     });
   }
@@ -39,16 +38,56 @@ export class EventChatAttachmentStorage {
     return this.disk !== undefined;
   }
 
-  async put(objectKey: string, bytes: Buffer, { contentType, fileName }: { contentType: string; fileName: string }) {
+  async createDirectUpload(objectKey: string, { contentType, fileName, sizeBytes }: ChatUploadMetadata) {
     const disk = this.requireDisk();
+    let uploadId: string | undefined;
     try {
-      await disk.put(objectKey, bytes, {
+      // Use one part. Closing the R2 upload session invalidates its write URL and keeps server-set metadata.
+      ({ uploadId } = await disk.createMultipartUpload(objectKey, {
         contentType,
         contentDisposition: `attachment; filename="${fileName}"`,
         cacheControl: 'private, no-store',
+      }));
+      const upload = await disk.signedUploadPart(objectKey, uploadId, 1, {
+        contentLength: sizeBytes,
+        expiresIn: '5m',
       });
+      return { ...upload, uploadId };
     } catch {
-      this.logger.warn('R2 upload failed');
+      if (uploadId) await disk.abortMultipartUpload(objectKey, uploadId).catch(() => undefined);
+      this.logger.warn('R2 upload session creation failed');
+      throw new ServiceUnavailableException('Chat attachment storage is unavailable');
+    }
+  }
+
+  async completeDirectUpload(
+    objectKey: string, uploadId: string, etag: string, expected: Pick<ChatUploadMetadata, 'contentType' | 'sizeBytes'>,
+  ) {
+    const disk = this.requireDisk();
+    try {
+      await disk.completeMultipartUpload(objectKey, uploadId, [{ partNumber: 1, etag }]);
+    } catch (error) {
+      if (!(error instanceof StorageMultipartUploadError)) {
+        this.logger.warn('R2 upload completion failed');
+        throw new ServiceUnavailableException('Chat attachment storage is unavailable');
+      }
+      // A retry can arrive after R2 completed the upload but before the message was saved.
+      if (error.code !== 'NoSuchUpload') throw new ConflictException('The uploaded file is incomplete or has changed');
+    }
+
+    try {
+      const file = await disk.get(objectKey, { signal: AbortSignal.timeout(10_000) });
+      if (file.size !== expected.sizeBytes || file.contentType !== expected.contentType) {
+        file.body.destroy();
+        throw new ConflictException('The file does not match the upload request');
+      }
+      const bytes = await buffer(file.body);
+      if (bytes.length !== expected.sizeBytes) throw new ConflictException('The file does not match the upload request');
+      return bytes;
+    } catch (error) {
+      if (error instanceof ConflictException) throw error;
+      if (error instanceof StorageFileNotFoundError) throw new ConflictException('No completed upload was found');
+      this.logger.warn('R2 uploaded file verification failed');
       throw new ServiceUnavailableException('Chat attachment storage is unavailable');
     }
   }

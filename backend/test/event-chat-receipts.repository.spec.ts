@@ -1,6 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { PrismaService } from '../src/database/prisma.service.js';
-import { EventChatDeliveryService } from '../src/events/event-chat/event-chat-delivery.service.js';
+import { EventChatReceiptsRepository } from '../src/events/event-chat/event-chat-receipts.repository.js';
 
 describe('Event chat receipt updates', () => {
   const eventId = 'event';
@@ -11,16 +11,16 @@ describe('Event chat receipt updates', () => {
   const readAt = new Date('2026-12-11T10:01:00Z');
   const recipients = { findUnique: vi.fn(), update: vi.fn(), findFirst: vi.fn() };
   const tx = { $queryRaw: vi.fn(), event: { findUnique: vi.fn() }, eventChatMessageRecipient: recipients };
-  let service: EventChatDeliveryService;
+  let repository: EventChatReceiptsRepository;
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({
-      providers: [EventChatDeliveryService, {
+      providers: [EventChatReceiptsRepository, {
         provide: PrismaService,
         useValue: { $transaction: <T>(work: (client: typeof tx) => Promise<T>) => work(tx) },
       }],
     }).compile();
-    service = module.get(EventChatDeliveryService);
+    repository = module.get(EventChatReceiptsRepository);
   });
 
   beforeEach(() => {
@@ -34,7 +34,7 @@ describe('Event chat receipt updates', () => {
 
   it('announces individual delivery while another recipient is still pending', async () => {
     recipients.findFirst.mockResolvedValue({ recipientId: 'other' });
-    const result = await service.acknowledge(eventId, messageId, recipientId, 'delivery');
+    const result = await repository.acknowledge(eventId, messageId, recipientId, 'delivery');
     expect(result?.firstRead).toBe(false);
     expect(result?.senderUpdate).toEqual({
       eventId, messageId, senderId, recipientId, firstDelivery: true, completedDelivery: false,
@@ -45,7 +45,7 @@ describe('Event chat receipt updates', () => {
   });
 
   it('records both timestamps together when a read completes delivery', async () => {
-    const result = await service.acknowledge(eventId, messageId, recipientId, 'read');
+    const result = await repository.acknowledge(eventId, messageId, recipientId, 'read');
     expect(result?.deliveredAt).toBeInstanceOf(Date);
     expect(result?.readAt).toEqual(result?.deliveredAt);
     expect(result?.firstRead).toBe(true);
@@ -55,7 +55,7 @@ describe('Event chat receipt updates', () => {
 
   it('preserves the earlier delivery time and skips the pending-recipient lookup for a later read', async () => {
     recipients.findUnique.mockResolvedValue({ deliveredAt, readAt: null });
-    const result = await service.acknowledge(eventId, messageId, recipientId, 'read');
+    const result = await repository.acknowledge(eventId, messageId, recipientId, 'read');
     expect(result?.deliveredAt).toEqual(deliveredAt);
     expect(result?.firstRead).toBe(true);
     expect(result?.senderUpdate).toMatchObject({ firstDelivery: false, completedDelivery: false });
@@ -65,7 +65,7 @@ describe('Event chat receipt updates', () => {
 
   it.each(['delivery', 'read'] as const)('returns the saved %s on retry without another write or broadcast', async kind => {
     recipients.findUnique.mockResolvedValue({ deliveredAt, readAt });
-    expect(await service.acknowledge(eventId, messageId, recipientId, kind)).toEqual({
+    expect(await repository.acknowledge(eventId, messageId, recipientId, kind)).toEqual({
       deliveredAt, readAt, firstRead: false, unreadCountChanged: false, senderUpdate: null,
     });
     expect(recipients.update).not.toHaveBeenCalled();

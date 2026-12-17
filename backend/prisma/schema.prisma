@@ -44,6 +44,7 @@ model User {
   eventAlerts           EventAlert[]
   reminders             Reminder[]
   notifications         Notification[]
+  authoredEventNotices   EventNotice[]
   sentChatMessages      EventChatMessage[]
   chatMessageRecipients EventChatMessageRecipient[]
 }
@@ -70,6 +71,7 @@ model Event {
   scheduleRevisions EventScheduleRevision[]
   alerts            EventAlert[]
   notifications     Notification[]
+  notices           EventNotice[]
   chatMessages      EventChatMessage[]
 
   @@index([ownerId, startTime])
@@ -122,6 +124,21 @@ model EventMember {
 
   @@id([eventId, userId])
   @@index([userId, eventId])
+}
+
+model EventNotice {
+  id        String   @id @default(uuid()) @db.Uuid
+  eventId   String   @db.Uuid
+  authorId  String   @db.Uuid
+  title     String
+  body      String
+  createdAt DateTime @default(now()) @db.Timestamptz
+
+  event  Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  author User  @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([eventId, createdAt, id])
+  @@index([authorId])
 }
 
 model EventChatMessage {

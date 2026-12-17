@@ -16,6 +16,7 @@ export function visibleGroupEventWhere(eventId: string, viewerId: string): Prism
         { invitations: { some: {} } },
         { members: { some: {} } },
         { chatMessages: { some: {} } },
+        { notices: { some: {} } },
       ],
     }],
   };
@@ -32,7 +33,7 @@ export function eventChatParticipantIds(
   return new Set([ownerId, ...members.map(({ userId }) => userId)]);
 }
 
-export async function lockChatEvent(tx: Prisma.TransactionClient, eventId: string) {
+export async function lockActiveEvent(tx: Prisma.TransactionClient, eventId: string) {
   // Take a shared lock on the same event row used by schedule and membership writers.
   const [event] = await tx.$queryRaw<{ id: string }[]>`
     SELECT "id" FROM "Event"

@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service.js';
 import { Prisma } from '../../generated/prisma/client.js';
-import { lockChatEvent, visibleEventWhere } from '../event-access.js';
+import { lockActiveEvent, visibleEventWhere } from '../event-access.js';
+import { chatParticipantSelect } from './event-chat-message.js';
 
 export type ChatReceiptKind = 'delivery' | 'read';
 export type ChatReceipt = {
@@ -20,13 +21,35 @@ export type ChatReceipt = {
 };
 
 @Injectable()
-export class EventChatDeliveryService {
+export class EventChatReceiptsRepository {
   constructor(private readonly prisma: PrismaService) {}
+
+  findPageForSender(eventId: string, messageId: string, senderId: string, take: number, cursor?: string) {
+    // Prisma can load relations separately. Keep sender access and this page on one snapshot.
+    return this.prisma.$transaction(tx => tx.eventChatMessage.findUnique({
+      where: { id: messageId, eventId, senderId, event: visibleEventWhere(senderId) },
+      select: {
+        attachments: { where: { viewOnce: { isNot: null } }, select: { id: true }, take: 1 },
+        recipients: {
+          // Include the cursor row so paginateByCursor can verify it belongs to this message.
+          ...(cursor && { where: { recipientId: { gte: cursor } } }),
+          orderBy: { recipientId: 'asc' },
+          take,
+          select: {
+            recipient: { select: chatParticipantSelect },
+            deliveredAt: true,
+            readAt: true,
+            viewOnceOpenings: { select: { seenAt: true }, take: 1 },
+          },
+        },
+      },
+    }), { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  }
 
   acknowledge(eventId: string, messageId: string, recipientId: string, kind: ChatReceiptKind): Promise<ChatReceipt | null> {
     // Hold the event lock through the receipt write so access cannot change during acknowledgment.
     return this.prisma.$transaction(async tx => {
-      const event = await lockChatEvent(tx, eventId);
+      const event = await lockActiveEvent(tx, eventId);
       if (!event) return null;
 
       // Serialize receipts for this message so the last recipient sees all earlier acknowledgments.

@@ -8,15 +8,12 @@ import { isUUID } from 'class-validator';
 import type { Namespace, Socket } from 'socket.io';
 import { readAccessTokenCookie } from '../../auth/auth.cookies.js';
 import { AuthTokensService } from '../../auth/auth.tokens.service.js';
-import { PrismaService } from '../../database/prisma.service.js';
-import { Prisma } from '../../generated/prisma/client.js';
 import { NotificationsService, type UnreadChatUpdate } from '../../notifications/notifications.service.js';
 import { UsersService } from '../../users/users.service.js';
-import {
-  eventChatParticipantIds, eventChatParticipantsSelect, lockChatEvent, visibleEventWhere, visibleGroupEventWhere,
-} from '../event-access.js';
-import { EventChatDeliveryService, type ChatReceipt, type ChatReceiptKind } from './event-chat-delivery.service.js';
+import { eventChatParticipantIds } from '../event-access.js';
 import { chatMessageForSocket, type MessageDeliveryStatus, type SavedChatMessage } from './event-chat-message.js';
+import { EventChatReceiptsRepository, type ChatReceipt, type ChatReceiptKind } from './event-chat-receipts.repository.js';
+import { EventChatRepository } from './event-chat.repository.js';
 
 type RoomResult = { ok: true } | {
   ok: false;
@@ -95,10 +92,10 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
   private namespace?: ChatNamespace;
 
   constructor(
-    private readonly prisma: PrismaService,
+    private readonly chatRepository: EventChatRepository,
     private readonly authTokens: AuthTokensService,
     private readonly users: UsersService,
-    private readonly delivery: EventChatDeliveryService,
+    private readonly receiptsRepository: EventChatReceiptsRepository,
     private readonly notifications: NotificationsService,
     config: ConfigService,
   ) {
@@ -210,13 +207,7 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
     const joinIsCurrent = () => this.hasUnexpiredAuth(socket) && pendingJoins.get(room) === attempt;
     pendingJoins.set(room, attempt);
     try {
-      return await this.prisma.$transaction<RoomResult>(async tx => {
-        const lockedEvent = await lockChatEvent(tx, eventId);
-        if (!lockedEvent) return { ok: false, code: 'EVENT_CHAT_NOT_FOUND' };
-        const event = await tx.event.findUnique({
-          where: visibleGroupEventWhere(lockedEvent.id, userId),
-          select: { id: true, ...eventChatParticipantsSelect },
-        });
+      return await this.chatRepository.withLockedChatParticipants<RoomResult>(eventId, userId, async event => {
         if (!event) return { ok: false, code: 'EVENT_CHAT_NOT_FOUND' };
         if (!joinIsCurrent()) return { ok: false, code: 'JOIN_CANCELLED' };
 
@@ -227,7 +218,7 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
         const onlineUserIds = [...eventChatParticipantIds(event)].filter(id => this.isOnline(id, now));
         socket.emit('chat:presence-snapshot', { eventId: event.id, onlineUserIds });
         return { ok: true };
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+      });
     } catch {
       if (pendingJoins.get(room) === attempt) await socket.leave(room);
       this.logger.warn('Unable to join an event chat room');
@@ -328,7 +319,7 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
     if (kind === 'read' && !socket.rooms.has(roomName(eventId))) return { ok: false, code: 'CHAT_NOT_JOINED' };
 
     try {
-      const receipt = await this.delivery.acknowledge(eventId, messageId, socket.data.userId, kind);
+      const receipt = await this.receiptsRepository.acknowledge(eventId, messageId, socket.data.userId, kind);
       if (!receipt) return { ok: false, code: 'MESSAGE_NOT_FOUND' };
       this.broadcastReceipt(receipt);
       // The reader's bell must update even if the sender can no longer see this event.
@@ -385,14 +376,7 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
 
   private async unreadTargets(eventId: string, { recipientIds, includeAllUnread }: UnreadRefresh) {
     if (includeAllUnread) {
-      // Include soft-deleted events here so their previous bell entries can be cleared.
-      const accounts = await this.prisma.user.findMany({
-        where: {
-          OR: [{ events: { some: { id: eventId } } }, { eventMemberships: { some: { eventId } } }],
-          chatMessageRecipients: { some: { readAt: null, message: { eventId } } },
-        },
-        select: { id: true },
-      });
+      const accounts = await this.chatRepository.findUnreadAccounts(eventId);
       for (const account of accounts) recipientIds.add(account.id);
     }
 
@@ -468,10 +452,7 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
     const update = Symbol();
     this.pendingPresenceUpdates.set(userId, update);
     try {
-      const events = await this.prisma.event.findMany({
-        where: { id: { in: [...this.watchedEventIds] }, ...visibleEventWhere(userId) },
-        select: { id: true, ...eventChatParticipantsSelect },
-      });
+      const events = await this.chatRepository.findWatchedEventsForMember([...this.watchedEventIds], userId);
 
       // A reconnect can finish before the previous membership query returns.
       if (this.pendingPresenceUpdates.get(userId) !== update || this.isOnline(userId, Date.now()) !== online) return;
