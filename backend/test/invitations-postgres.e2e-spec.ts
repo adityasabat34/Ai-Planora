@@ -7,6 +7,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import type { Job } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
+import bcrypt from 'bcrypt';
 import { DatabaseModule } from '../src/database/database.module.js';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { EventsModule } from '../src/events/events.module.js';
@@ -15,6 +16,7 @@ import { InvitationEmailProcessor } from '../src/invitations/invitation-email.pr
 import { InvitationsModule } from '../src/invitations/invitations.module.js';
 import { NotificationsProcessor } from '../src/notifications/notifications.processor.js';
 import type { OutboxJobData } from '../src/outbox/outbox.constants.js';
+import { emailVerifiedAt, verifiedEmailClaims } from './fixtures/verified-email.js';
 
 const testDatabaseUrl = process.env.PLANORA_TEST_DATABASE_URL;
 const { EVENT_INVITATION_CREATED, EVENT_INVITATION_RESPONDED } = NotificationEventType;
@@ -30,6 +32,8 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
   const testUserIds = [ownerId, guestId, inboxUserId, otherMemberId, decliningInviteeId];
   const signupEmail = `${randomUUID()}@example.test`;
   const googleSignupEmail = `${randomUUID()}@example.test`;
+  const gmailSignupEmail = `${randomUUID()}@gmail.com`;
+  const lateEmail = `${randomUUID()}@example.test`;
   const frontendInvitationUrl = 'https://calendar.example.test/account/register?source=invitation';
   const mailbox = new InMemoryMailTransport();
   let db: PrismaClient;
@@ -48,6 +52,14 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     return db.event.create({ data: {
       ownerId, title: 'Test event', startTime, endTime: hoursFromNow(72), privateNote: 'Owner only',
     } });
+  }
+
+  async function requestCode(email: string) {
+    await request(app.getHttpServer()).post('/auth/email-verifications').send({ email }).expect(202);
+    const mail = mailbox.assertSent({ to: email, subject: 'Your Planora email verification code' });
+    const code = /verification code is (\d{6})\./.exec(mail.text ?? '')?.[1];
+    expect(code).toMatch(/^\d{6}$/);
+    return code!;
   }
 
   async function storedInvitation(eventId: string) {
@@ -110,12 +122,12 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     app = module.createNestApplication({ logger: false });
     await app.init();
     await db.user.createMany({ data: testUserIds.map(id => ({
-      id, fullName: 'Invitation test user', email: `${id}@example.test`, username: id.replaceAll('-', '').slice(0, 30), signInMethod: 'PASSWORD',
+      id, fullName: 'Invitation test user', email: `${id}@example.test`, username: id.replaceAll('-', '').slice(0, 30), signInMethod: 'PASSWORD', emailVerifiedAt,
     })) });
     const jwt = module.get(JwtService);
-    ownerCookie = `access_token=${await jwt.signAsync({ sub: ownerId })}`;
-    guestCookie = `access_token=${await jwt.signAsync({ sub: guestId })}`;
-    inboxCookie = `access_token=${await jwt.signAsync({ sub: inboxUserId })}`;
+    ownerCookie = `access_token=${await jwt.signAsync(verifiedEmailClaims(ownerId))}`;
+    guestCookie = `access_token=${await jwt.signAsync(verifiedEmailClaims(guestId))}`;
+    inboxCookie = `access_token=${await jwt.signAsync(verifiedEmailClaims(inboxUserId))}`;
   });
 
   afterAll(async () => {
@@ -128,7 +140,8 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
           { type: EVENT_INVITATION_RESPONDED, OR: invitationIds.map(id => ({ payload: { path: ['invitationId'], equals: id } })) },
         ] } });
       }
-      await db?.user.deleteMany({ where: { email: { in: [signupEmail, googleSignupEmail] } } });
+      await db?.emailVerification.deleteMany({ where: { email: { in: [signupEmail, googleSignupEmail, gmailSignupEmail, lateEmail] } } });
+      await db?.user.deleteMany({ where: { email: { in: [signupEmail, googleSignupEmail, gmailSignupEmail, lateEmail] } } });
       await db?.user.deleteMany({ where: { id: { in: testUserIds } } });
     } finally {
       await app?.close();
@@ -284,7 +297,7 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     const event = await createEvent();
     const { body: firstInvitation } = await invite(event.id, guestEmail).expect(201);
     const { body: secondInvitation } = await invite(event.id, `${otherMemberId}@example.test`).expect(201);
-    const otherMemberCookie = `access_token=${await app.get(JwtService).signAsync({ sub: otherMemberId })}`;
+    const otherMemberCookie = `access_token=${await app.get(JwtService).signAsync(verifiedEmailClaims(otherMemberId))}`;
     const openEvent = (cookie: string) => request(app.getHttpServer()).get(`/events/${event.id}`).set('Cookie', cookie);
     const calendar = (cookie: string) => request(app.getHttpServer()).get('/events').set('Cookie', cookie).query({
       from: hoursFromNow(0).toISOString(), to: hoursFromNow(96).toISOString(),
@@ -320,8 +333,8 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     const { body: firstInvitation } = await invite(event.id, guestEmail).expect(201);
     const { body: secondInvitation } = await invite(event.id, `${otherMemberId}@example.test`).expect(201);
     const { body: declinedInvitation } = await invite(event.id, `${decliningInviteeId}@example.test`).expect(201);
-    const otherMemberCookie = `access_token=${await app.get(JwtService).signAsync({ sub: otherMemberId })}`;
-    const decliningInviteeCookie = `access_token=${await app.get(JwtService).signAsync({ sub: decliningInviteeId })}`;
+    const otherMemberCookie = `access_token=${await app.get(JwtService).signAsync(verifiedEmailClaims(otherMemberId))}`;
+    const decliningInviteeCookie = `access_token=${await app.get(JwtService).signAsync(verifiedEmailClaims(decliningInviteeId))}`;
     await respond(firstInvitation.id, 'ACCEPTED').expect(200);
     await respond(secondInvitation.id, 'ACCEPTED', 1, otherMemberCookie).expect(200);
     await respond(declinedInvitation.id, 'DECLINED', 1, decliningInviteeCookie).expect(200);
@@ -495,7 +508,7 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     expect(await db.eventMember.count({ where: { userId: inboxUserId } })).toBe(0);
   });
 
-  it('lets Riya open only her visible invitation previews after ordinary signup, including an expired invite', async () => {
+  it('requires a registration verification code before creating the account and linking its invitation history', async () => {
     const liveEvent = await createEvent();
     const earlyEvent = await createEvent(hoursFromNow(2));
     const calendar = await request(app.getHttpServer()).get(`/events/${earlyEvent.id}`).set('Cookie', ownerCookie).expect(200);
@@ -504,6 +517,7 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     await deliverInvitation(live.body.id);
     expect(mailbox.filter({ to: signupEmail })).toHaveLength(1);
     expect(mailbox.assertSent({ to: signupEmail }).link().href).toBe(frontendInvitationUrl);
+    expect(mailbox.assertSent({ to: signupEmail }).text).not.toMatch(/verification code/);
     const early = await invite(earlyEvent.id, signupEmail).expect(201);
     const foreign = await invite(liveEvent.id, guestEmail).expect(201);
     const unclaimed = await invite(liveEvent.id, 'another-recipient@example.test').expect(201);
@@ -513,10 +527,16 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(afterEventStart);
-      const organizerSession = `access_token=${await app.get(JwtService).signAsync({ sub: ownerId })}`;
+      const organizerSession = `access_token=${await app.get(JwtService).signAsync(verifiedEmailClaims(ownerId))}`;
       const riya = request.agent(app.getHttpServer());
+      const signup = { fullName: 'Riya', email: ` ${signupEmail.toUpperCase()} `, password: 'test-password-97' };
+      await riya.post('/auth/register').send(signup).expect(400);
+      const code = await requestCode(signupEmail);
+      expect(await db.user.findUnique({ where: { email: signupEmail } })).toBeNull();
       const registration = await riya.post('/auth/register')
-        .send({ fullName: 'Riya', email: ` ${signupEmail.toUpperCase()} `, password: 'test-password-97' }).expect(201);
+        .send({ ...signup, code }).expect(201);
+      expect(registration.body.emailVerified).toBe(true);
+      expect(mailbox.filter({ to: signupEmail })).toHaveLength(2);
       await riya.put('/users/me/username').send({ username: signupEmail.slice(0, 8) }).expect(200);
       const inbox = await riya.get('/invitations').expect(200);
       expect(inbox.body.items).toHaveLength(2);
@@ -554,21 +574,63 @@ describe.runIf(testDatabaseUrl)('Event invitations with PostgreSQL', () => {
     }
   });
 
-  it('links an invitation sent concurrently with Google registration to the same account', async () => {
+  it('links an invitation sent concurrently with verified third-party Google registration', async () => {
     const event = await createEvent();
-    const identity = { email: googleSignupEmail, fullName: 'Google Guest', googleSub: randomUUID() };
+    const identity = { email: googleSignupEmail, fullName: 'Google Guest', googleSub: randomUUID(), authoritativeEmail: false };
     const signupCookie = await app.get(JwtService).signAsync(identity, { audience: 'planora:google-signup', expiresIn: 600 });
     const google = request.agent(app.getHttpServer());
+    const code = await requestCode(googleSignupEmail);
     const [registration, issued] = await Promise.all([
-      google.post('/auth/google/register').set('Cookie', `google_signup=${signupCookie}`).send({ fullName: identity.fullName }).expect(200),
+      google.post('/auth/google/register').set('Cookie', `google_signup=${signupCookie}`).send({ fullName: identity.fullName, code }).expect(200),
       invite(event.id, googleSignupEmail).expect(201),
     ]);
+    expect(registration.body.emailVerified).toBe(true);
     await google.put('/users/me/username').send({ username: googleSignupEmail.slice(0, 8) }).expect(200);
     const inbox = await google.get('/invitations').expect(200);
     expect(inbox.body.items).toEqual([expect.objectContaining({ id: issued.body.id, status: 'PENDING' })]);
     expect((await storedInvitation(event.id)).inviteeUserId).toBe(registration.body.id);
-    await deliverInvitation(issued.body.id);
-    expect(mailbox.assertSent({ to: googleSignupEmail }).link().href).toBe(frontendInvitationUrl);
+  });
+
+  it('links a Gmail invitation during verified Google signup without requiring an email code', async () => {
+    const event = await createEvent();
+    const invitation = await invite(event.id, gmailSignupEmail).expect(201);
+    const identity = {
+      email: gmailSignupEmail, fullName: 'Gmail Guest', googleSub: randomUUID(), authoritativeEmail: true,
+    };
+    const signupCookie = await app.get(JwtService).signAsync(identity, { audience: 'planora:google-signup', expiresIn: 600 });
+    const google = request.agent(app.getHttpServer());
+    const registration = await google.post('/auth/google/register')
+      .set('Cookie', `google_signup=${signupCookie}`).send({ fullName: identity.fullName }).expect(200);
+    expect(registration.body).toMatchObject({ emailVerified: true, token: expect.any(String) });
+    await google.put('/users/me/username').send({ username: gmailSignupEmail.slice(0, 8) }).expect(200);
+    await google.get(`/invitations/${invitation.body.id}`).expect(200);
+    expect(await db.user.findUnique({ where: { email: gmailSignupEmail }, select: { emailVerifiedAt: true } }))
+      .toEqual({ emailVerifiedAt: expect.any(Date) });
+    expect(await storedInvitation(event.id)).toMatchObject({ inviteeUserId: registration.body.id });
+  });
+
+  it('links invitations after a legacy account verifies its email and preserves other device sessions', async () => {
+    const late = request.agent(app.getHttpServer());
+    const signup = { fullName: 'Existing attendee', email: lateEmail, password: 'late-test-password' };
+    await db.user.create({ data: {
+      fullName: signup.fullName, email: lateEmail, passwordHash: await bcrypt.hash(signup.password, 4),
+      username: lateEmail.slice(0, 8), signInMethod: 'PASSWORD',
+    } });
+    const signin = await late.post('/auth/login').send({ email: signup.email, password: signup.password }).expect(200);
+    expect(signin.body.emailVerified).toBe(false);
+    const otherDevice = request.agent(app.getHttpServer());
+    await otherDevice.post('/auth/login').send({ email: signup.email, password: signup.password }).expect(200);
+    await otherDevice.post('/auth/refresh').expect(200);
+    const event = await createEvent();
+    const invitation = await invite(event.id, lateEmail).expect(201);
+    expect((await storedInvitation(event.id)).inviteeUserId).toBeNull();
+    await late.get(`/invitations/${invitation.body.id}`).expect(404);
+    const code = await requestCode(lateEmail);
+    await late.post('/auth/email-verifications/confirm').send({ code }).expect(200);
+    await late.get(`/invitations/${invitation.body.id}`).expect(200);
+    await otherDevice.post('/auth/refresh').expect(200);
+    await otherDevice.get(`/invitations/${invitation.body.id}`).expect(200);
+    expect((await storedInvitation(event.id)).inviteeUserId).toBe(signin.body.id);
   });
 
   it('retries a failed delivery with the original invitation and sends one registration email', async () => {

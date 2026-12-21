@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Planora · Release 1 Backend",
-    "description": "Manual collection for all 32 backend routes. Use Postman desktop to send local requests. Start the backend with migrated PostgreSQL and Redis. The default API URL is http://localhost:3001. Change baseUrl in Collection Variables if your backend uses another port.\n\n**Start with the two accounts.** Use the register request once per test account, or use its login request for an existing account. Then set its username if the profile shows onboardingRequired. The default example.test addresses are suitable for local file mail. For actual SMTP delivery, set the test addresses before registering or logging in and use inboxes you control.\n\n**Run requests individually.** The folders include choices such as accept or decline, and cleanup requests that change state. Auth requests capture separate organizer and attendee cookies. Refresh or log in again if the access token expires. Google requests require a real Google ID token with the returned client ID as audience and the fresh nonce from the challenge.\n\n**Two-user walkthrough.** Create a multi-day event as the organizer and send the invite. In the attendee's bell feed, wait for EVENT_INVITATION_CREATED before accepting. Open the preview as the attendee and accept, then check the organizer's feed for EVENT_INVITATION_RESPONDED. Open the event as the attendee to confirm the meeting link and set an alert. Move the event as the organizer and send the stale RSVP check as the attendee. In the attendee's feed, wait for EVENT_RESCHEDULED before opening the moved event and reconfirming.\n\n**Delayed delivery.** The default event starts 20 minutes from creation. For a shorter run, set eventStartInMinutes to 4 before creating the event and finish account setup first. Set the alert before moving the event. After the original alert time and before the new alert time, run the obsolete-alert check. After the new alert time, run the current-alert check. Create a standalone reminder and check the organizer's bell after its due time. Allow a short delay for the outbox dispatcher and worker. Run the trash and cleanup requests after the timing checks.",
+    "description": "Manual collection for all 33 backend routes. Use Postman desktop to send local requests. Start the backend with migrated PostgreSQL and Redis. The default API URL is http://localhost:3001. Change baseUrl in Collection Variables if your backend uses another port.\n\n**Start with the two accounts.** For new accounts, set verificationAccount to owner or guest and run Send email verification code. Read the six digits from the mailbox, enter them in ownerEmailCode or guestEmailCode, then register. Existing accounts sign in. Choose a username if onboardingRequired is true. For an existing unverified account, send a code and run Verify an existing account email. Default example.test addresses work with local file mail. For SMTP, use inboxes you control.\n\n**Run requests individually.** The folders include choices such as accept or decline, and cleanup requests that change state. Auth requests capture separate organizer and attendee cookies. Refresh or log in again if the access token expires. Google requests require a real Google ID token with the returned client ID as audience and the fresh nonce from the challenge.\n\n**Two-user walkthrough.** Create a multi-day event as the organizer and send the invite. The verified attendee receives the invitation normally and can open the bell feed. Open the preview as the attendee and accept, then check the organizer's feed for EVENT_INVITATION_RESPONDED. Open the event as the attendee to confirm the meeting link and set an alert. Move the event as the organizer and send the stale RSVP check as the attendee. In the attendee's feed, wait for EVENT_RESCHEDULED before opening the moved event and reconfirming.\n\n**Delayed delivery.** The default event starts 20 minutes from creation. For a shorter run, set eventStartInMinutes to 4 before creating the event and finish account setup first. Set the alert before moving the event. After the original alert time and before the new alert time, run the obsolete-alert check. After the new alert time, run the current-alert check. Create a standalone reminder and check the organizer's bell after its due time. Allow a short delay for the outbox dispatcher and worker. Run the trash and cleanup requests after the timing checks.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -202,6 +202,37 @@
       "key": "previousScheduleVersion",
       "value": "",
       "type": "string"
+    },
+    {
+      "key": "ownerEmailCode",
+      "value": "",
+      "type": "string",
+      "description": "Six-digit code from the registration verification email."
+    },
+    {
+      "key": "guestEmailCode",
+      "value": "",
+      "type": "string",
+      "description": "Six-digit code from the registration verification email."
+    },
+    {
+      "key": "googleEmailCode",
+      "value": "",
+      "type": "string",
+      "description": "Six-digit code from the registration verification email."
+    },
+    {
+      "key": "verificationAccount",
+      "value": "guest",
+      "type": "string"
+    },
+    {
+      "key": "googleEmail",
+      "value": ""
+    },
+    {
+      "key": "googleRequiresEmailVerification",
+      "value": ""
     }
   ],
   "event": [
@@ -264,8 +295,69 @@
           "response": []
         },
         {
+          "name": "Send email verification code",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const account = pm.variables.get('verificationAccount');",
+                  "if (!['owner','guest','google'].includes(account)) throw new Error('Set verificationAccount to owner, guest, or google.');",
+                  "const email = pm.variables.get(account + 'Email');",
+                  "if (!email) throw new Error('Set the account email first.');",
+                  "pm.variables.set('verificationEmailBody', JSON.stringify({email}));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 202', () => pm.expect(pm.response.code).to.equal(202));",
+                  "if (pm.response.code === 202) pm.test('Expiry returned', () => pm.expect(pm.response.json().expiresAt).to.be.a('string'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{{verificationEmailBody}}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/auth/email-verifications",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "email-verifications"
+              ]
+            },
+            "description": "Set verificationAccount to owner, guest, or google. Read the six-digit verification code from the mailbox and enter it into that account’s EmailCode variable."
+          },
+          "response": []
+        },
+        {
           "name": "Organizer",
-          "description": "Register once for a new test account, or log in if it already exists. Finish username setup before using events or reminders.",
+          "description": "Register or sign in, complete invitation code verification if prompted, then finish username setup.",
           "item": [
             {
               "name": "Register organizer",
@@ -274,12 +366,24 @@
               },
               "event": [
                 {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const code = String(pm.variables.get('ownerEmailCode') ?? '').trim();",
+                      "if (!/^\\d{6}$/.test(code)) throw new Error('Request an email verification code and enter all six digits.');",
+                      "const input = { fullName: pm.variables.get('ownerName'), email: pm.variables.get('ownerEmail'), password: pm.variables.get('ownerPassword'), code };",
+                      "pm.variables.set('registrationBody', JSON.stringify(input));"
+                    ]
+                  }
+                },
+                {
                   "listen": "test",
                   "script": {
                     "type": "text/javascript",
                     "exec": [
                       "pm.test('HTTP 201', function () {",
-                      "    pm.expect(pm.response.code).to.be.oneOf([201]);",
+                      "    pm.expect(pm.response.code).to.equal(201);",
                       "});",
                       "function planoraCookie(name) {",
                       "    const prefix = name + '=';",
@@ -289,6 +393,7 @@
                       "}",
                       "if (pm.response.code >= 200 && pm.response.code < 300) {",
                       "    const session = pm.response.json();",
+                      "    pm.test('Email verified', () => pm.expect(session.emailVerified).to.equal(true));",
                       "    const access = session.token ? encodeURIComponent(session.token) : planoraCookie('access_token');",
                       "    const refresh = planoraCookie('refresh_token');",
                       "    pm.test('Session credentials received', function () {",
@@ -297,6 +402,7 @@
                       "    });",
                       "    pm.collectionVariables.set('ownerAccessToken', access);",
                       "    pm.collectionVariables.set('ownerRefreshToken', refresh);",
+                      "    pm.collectionVariables.set('ownerEmailCode', '');",
                       "}"
                     ]
                   }
@@ -316,7 +422,7 @@
                 ],
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"fullName\": \"{{ownerNameEscaped}}\",\n  \"email\": \"{{ownerEmailEscaped}}\",\n  \"password\": \"{{ownerPasswordEscaped}}\"\n}",
+                  "raw": "{{registrationBody}}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -333,7 +439,7 @@
                     "register"
                   ]
                 },
-                "description": "Creates an email/password test account and captures its access and refresh cookies."
+                "description": "First set verificationAccount and run Send email verification code. Enter the received six digits in ownerEmailCode, then register."
               },
               "response": []
             },
@@ -559,7 +665,7 @@
         },
         {
           "name": "Invitee",
-          "description": "Register once for a new test account, or log in if it already exists. Finish username setup before using events or reminders.",
+          "description": "Register or sign in, complete invitation code verification if prompted, then finish username setup.",
           "item": [
             {
               "name": "Register invitee",
@@ -568,12 +674,24 @@
               },
               "event": [
                 {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const code = String(pm.variables.get('guestEmailCode') ?? '').trim();",
+                      "if (!/^\\d{6}$/.test(code)) throw new Error('Request an email verification code and enter all six digits.');",
+                      "const input = { fullName: pm.variables.get('guestName'), email: pm.variables.get('guestEmail'), password: pm.variables.get('guestPassword'), code };",
+                      "pm.variables.set('registrationBody', JSON.stringify(input));"
+                    ]
+                  }
+                },
+                {
                   "listen": "test",
                   "script": {
                     "type": "text/javascript",
                     "exec": [
                       "pm.test('HTTP 201', function () {",
-                      "    pm.expect(pm.response.code).to.be.oneOf([201]);",
+                      "    pm.expect(pm.response.code).to.equal(201);",
                       "});",
                       "function planoraCookie(name) {",
                       "    const prefix = name + '=';",
@@ -583,6 +701,7 @@
                       "}",
                       "if (pm.response.code >= 200 && pm.response.code < 300) {",
                       "    const session = pm.response.json();",
+                      "    pm.test('Email verified', () => pm.expect(session.emailVerified).to.equal(true));",
                       "    const access = session.token ? encodeURIComponent(session.token) : planoraCookie('access_token');",
                       "    const refresh = planoraCookie('refresh_token');",
                       "    pm.test('Session credentials received', function () {",
@@ -591,6 +710,7 @@
                       "    });",
                       "    pm.collectionVariables.set('guestAccessToken', access);",
                       "    pm.collectionVariables.set('guestRefreshToken', refresh);",
+                      "    pm.collectionVariables.set('guestEmailCode', '');",
                       "}"
                     ]
                   }
@@ -610,7 +730,7 @@
                 ],
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"fullName\": \"{{guestNameEscaped}}\",\n  \"email\": \"{{guestEmailEscaped}}\",\n  \"password\": \"{{guestPasswordEscaped}}\"\n}",
+                  "raw": "{{registrationBody}}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -627,7 +747,7 @@
                     "register"
                   ]
                 },
-                "description": "Creates an email/password test account and captures its access and refresh cookies."
+                "description": "First set verificationAccount and run Send email verification code. Enter the received six digits in guestEmailCode, then register."
               },
               "response": []
             },
@@ -954,6 +1074,80 @@
               "response": []
             }
           ]
+        },
+        {
+          "name": "Verify an existing account email",
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const account = pm.variables.get('verificationAccount');",
+                  "if (!['owner','guest','google'].includes(account)) throw new Error('Set verificationAccount to owner, guest, or google.');",
+                  "const code = String(pm.variables.get(account + 'EmailCode') ?? '').trim();",
+                  "const token = pm.variables.get(account + 'AccessToken');",
+                  "if (!token || !/^\\d{6}$/.test(code)) throw new Error('Sign in and enter the code from your verification email.');",
+                  "pm.variables.set('verificationCookie', 'access_token=' + token);",
+                  "pm.variables.set('verificationBody', JSON.stringify({code}));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.expect(pm.response.code).to.equal(200));",
+                  "if (pm.response.code === 200) {",
+                  "    const account = pm.variables.get('verificationAccount');",
+                  "    const refresh = pm.response.headers.all().find(({key,value}) => key.toLowerCase() === 'set-cookie' && value.startsWith('refresh_token='));",
+                  "    pm.collectionVariables.set(account + 'AccessToken', encodeURIComponent(pm.response.json().token));",
+                  "    pm.collectionVariables.set(account + 'RefreshToken', refresh.value.split(';',1)[0].slice('refresh_token='.length));",
+                  "    pm.collectionVariables.set(account + 'EmailCode', '');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Cookie",
+                "value": "{{verificationCookie}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{{verificationBody}}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/auth/email-verifications/confirm",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "email-verifications",
+                "confirm"
+              ]
+            },
+            "description": "For a signed-in account with emailVerified false. Request an email code for verificationAccount, enter its EmailCode and confirm. Other devices retain active refresh sessions."
+          },
+          "response": []
         }
       ]
     },
@@ -3024,6 +3218,8 @@
                   "if (pm.response.code >= 200 && pm.response.code < 300) {",
                   "    const result = pm.response.json();",
                   "    pm.collectionVariables.unset('googleNonceCookie');",
+                  "    pm.collectionVariables.set('googleEmail', result.requiresSignup ? result.profile.email : result.email);",
+                  "    pm.collectionVariables.set('googleRequiresEmailVerification', String(!!result.requiresEmailVerification));",
                   "    if (result.requiresSignup) {",
                   "        pm.collectionVariables.set('googleSignupCookie', planoraCookie('google_signup'));",
                   "    } else {",
@@ -3078,7 +3274,7 @@
                 "login"
               ]
             },
-            "description": "Use a fresh Google ID token for the saved nonce. A new Google user receives a signed signup cookie."
+            "description": "Use a fresh Google ID token. If requiresEmailVerification is true, set verificationAccount to google and send an email verification code before finishing signup."
           },
           "response": []
         },
@@ -3088,6 +3284,17 @@
             "disableCookies": true
           },
           "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const code = String(pm.variables.get('googleEmailCode') ?? '').trim();",
+                  "if (String(pm.variables.get('googleRequiresEmailVerification')) === 'true' && !/^\\d{6}$/.test(code)) throw new Error('Request a verification code and enter all six digits.');",
+                  "pm.variables.set('googleRegistrationBody', JSON.stringify({ fullName: pm.variables.get('googleFullName'), ...(code && { code }) }));"
+                ]
+              }
+            },
             {
               "listen": "test",
               "script": {
@@ -3104,6 +3311,7 @@
                   "}",
                   "if (pm.response.code >= 200 && pm.response.code < 300) {",
                   "    const session = pm.response.json();",
+                  "    pm.test('Email verified', () => pm.expect(session.emailVerified).to.equal(true));",
                   "    const access = session.token ? encodeURIComponent(session.token) : planoraCookie('access_token');",
                   "    const refresh = planoraCookie('refresh_token');",
                   "    pm.test('Session credentials received', function () {",
@@ -3112,9 +3320,8 @@
                   "    });",
                   "    pm.collectionVariables.set('googleAccessToken', access);",
                   "    pm.collectionVariables.set('googleRefreshToken', refresh);",
-                  "}",
-                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
                   "    pm.collectionVariables.unset('googleSignupCookie');",
+                  "    pm.collectionVariables.set('googleEmailCode', '');",
                   "}"
                 ]
               }
@@ -3138,7 +3345,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"fullName\": \"{{googleFullNameEscaped}}\"\n}",
+              "raw": "{{googleRegistrationBody}}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -3156,7 +3363,7 @@
                 "register"
               ]
             },
-            "description": "Run only when Google sign-in returned requiresSignup. Saves the Google account’s session cookies."
+            "description": "For third-party Google email, first request a code using Send email verification code with verificationAccount set to google. Gmail and Google Workspace signups skip this step."
           },
           "response": []
         },

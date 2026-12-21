@@ -1,4 +1,5 @@
 import type { INestApplication } from '@nestjs/common';
+import { AuthRepository } from '../src/auth/auth.repository.js';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
@@ -7,6 +8,7 @@ import type { PublicUser } from '../src/auth/auth.types.js';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { EventsModule } from '../src/events/events.module.js';
 import type { Prisma } from '../src/generated/prisma/client.js';
+import { verifiedAuthRepository, verifiedEmailClaims } from './fixtures/verified-email.js';
 
 describe('Event chat API', () => {
   let app: INestApplication;
@@ -49,6 +51,7 @@ describe('Event chat API', () => {
       eventChatMessage: { create: createMessage, findUnique: findReceiptPage },
     };
     const module = await Test.createTestingModule({ imports: [EventsModule] })
+      .overrideProvider(AuthRepository).useValue(verifiedAuthRepository)
       .overrideProvider(PrismaService).useValue({
         user: { findUnique: findUser },
         event: { findMany: findUnreadEvents },
@@ -60,7 +63,7 @@ describe('Event chat API', () => {
       })).compile();
     app = module.createNestApplication({ logger: false });
     await app.init();
-    cookie = `access_token=${await module.get(JwtService).signAsync({ sub: user.id })}`;
+    cookie = `access_token=${await module.get(JwtService).signAsync(verifiedEmailClaims(user.id))}`;
   });
 
   beforeEach(() => {
@@ -86,7 +89,7 @@ describe('Event chat API', () => {
     expect(findUnreadEvents).toHaveBeenCalledExactlyOnceWith({
       where: {
         AND: [
-          { OR: [{ ownerId: user.id }, { members: { some: { userId: user.id } } }], deletedAt: null },
+          { OR: [{ ownerId: user.id }, { members: { some: { userId: user.id, user: { emailVerifiedAt: { not: null } } } } }], deletedAt: null },
           { chatMessages: { some: unreadMessage } },
         ],
       },
@@ -166,7 +169,7 @@ describe('Event chat API', () => {
     expect(findMessage).toHaveBeenCalledWith(expect.objectContaining({
       where: {
         id: message.id, eventId,
-        event: { OR: [{ ownerId: user.id }, { members: { some: { userId: user.id } } }], deletedAt: null },
+        event: { OR: [{ ownerId: user.id }, { members: { some: { userId: user.id, user: { emailVerifiedAt: { not: null } } } } }], deletedAt: null },
       },
     }));
   });
@@ -185,7 +188,7 @@ describe('Event chat API', () => {
     expect(findReceiptPage).toHaveBeenCalledExactlyOnceWith({
       where: {
         id: message.id, eventId, senderId: user.id,
-        event: { OR: [{ ownerId: user.id }, { members: { some: { userId: user.id } } }], deletedAt: null },
+        event: { OR: [{ ownerId: user.id }, { members: { some: { userId: user.id, user: { emailVerifiedAt: { not: null } } } } }], deletedAt: null },
       },
       select: {
         attachments: { where: { viewOnce: { isNot: null } }, select: { id: true }, take: 1 },

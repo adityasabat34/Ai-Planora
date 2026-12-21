@@ -8,6 +8,7 @@ import request from 'supertest';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { EventsModule } from '../src/events/events.module.js';
 import { PrismaClient } from '../src/generated/prisma/client.js';
+import { emailVerifiedAt, verifiedEmailClaims } from './fixtures/verified-email.js';
 
 const testDatabaseUrl = process.env.PLANORA_TEST_DATABASE_URL;
 
@@ -32,11 +33,11 @@ describe.runIf(testDatabaseUrl)('Event notices with PostgreSQL', () => {
     await app.init();
     await db.user.createMany({ data: users.map(({ id }) => ({
       id, fullName: 'Notice participant', email: `${id}@example.test`,
-      username: id.replaceAll('-', '').slice(0, 30), signInMethod: 'PASSWORD',
+      username: id.replaceAll('-', '').slice(0, 30), signInMethod: 'PASSWORD', emailVerifiedAt,
     })) });
     const jwt = module.get(JwtService);
     await Promise.all(users.map(async user => {
-      user.cookie = `access_token=${await jwt.signAsync({ sub: user.id })}`;
+      user.cookie = `access_token=${await jwt.signAsync(verifiedEmailClaims(user.id))}`;
     }));
   });
 

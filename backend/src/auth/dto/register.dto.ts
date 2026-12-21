@@ -1,5 +1,6 @@
 import { Transform } from 'class-transformer';
-import { IsString, Length } from 'class-validator';
+import { IsString, Length, Matches } from 'class-validator';
+import { EMAIL_CODE_PATTERN } from '../email-verification.service.js';
 import { EmailDto } from '../../common/dto/email.dto.js';
 
 export class RegisterDto extends EmailDto {
@@ -13,4 +14,8 @@ export class RegisterDto extends EmailDto {
     @IsString()
     @Length(7, 50)
     password!: string;
+
+    @IsString()
+    @Matches(EMAIL_CODE_PATTERN)
+    code!: string;
 }

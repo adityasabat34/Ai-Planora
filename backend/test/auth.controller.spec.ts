@@ -7,11 +7,14 @@ import { createHash } from 'node:crypto';
 import request from 'supertest';
 import { AuthController } from '../src/auth/auth.controller.js';
 import { AuthRepository, DuplicateAccountError } from '../src/auth/auth.repository.js';
+import { EmailVerificationService } from '../src/auth/email-verification.service.js';
 import { AuthService } from '../src/auth/auth.service.js';
 import { AuthTokensService } from '../src/auth/auth.tokens.service.js';
 import { createJwtOptions } from '../src/auth/config/jwt.config.js';
 import { SignInMethod } from '../src/generated/prisma/client.js';
 import type { CreateSessionInput } from '../src/auth/auth.types.js';
+import { AuthVerificationEvents } from '../src/auth/auth-verification.events.js';
+import { emailVerifiedAt } from './fixtures/verified-email.js';
 
 describe('Auth endpoints', () => {
   let app: INestApplication;
@@ -27,10 +30,13 @@ describe('Auth endpoints', () => {
   const repository = {
     createPasswordUser: vi.fn<AuthRepository['createPasswordUser']>(),
     findUserByEmail: vi.fn<AuthRepository['findUserByEmail']>(),
+    findEmailVerificationForUser: vi.fn<AuthRepository['findEmailVerificationForUser']>(),
+    verifyExistingAccount: vi.fn<AuthRepository['verifyExistingAccount']>(),
     createSession: vi.fn<AuthRepository['createSession']>(),
     findSessionByRefreshTokenHash: vi.fn<AuthRepository['findSessionByRefreshTokenHash']>(),
     deleteSessionByRefreshTokenHash: vi.fn<AuthRepository['deleteSessionByRefreshTokenHash']>(),
   };
+  const emailVerification = { start: vi.fn() };
   const config = new ConfigService({
     JWT_ACCESS_SECRET: 'login-test-secret-used-only-in-tests',
     NODE_ENV: 'production',
@@ -44,7 +50,9 @@ describe('Auth endpoints', () => {
       providers: [
         AuthService,
         AuthTokensService,
+        AuthVerificationEvents,
         { provide: AuthRepository, useValue: repository },
+        { provide: EmailVerificationService, useValue: emailVerification },
         { provide: ConfigService, useValue: config },
       ],
     }).compile();
@@ -57,12 +65,15 @@ describe('Auth endpoints', () => {
     vi.resetAllMocks();
     repository.findUserByEmail.mockResolvedValue({
       ...publicUser,
+      emailVerifiedAt,
       signInMethod: SignInMethod.PASSWORD,
       passwordHash,
     });
+    repository.findEmailVerificationForUser.mockResolvedValue({ emailVerifiedAt });
     repository.createSession.mockImplementation(async (input: CreateSessionInput) => ({
       id: 'test-session',
       expiresAt: input.expiresAt,
+      emailVerifiedAt: input.emailVerifiedAt,
     }));
   });
 
@@ -77,7 +88,7 @@ describe('Auth endpoints', () => {
       .send({ email: ' LOGIN@EXAMPLE.COM ', password })
       .expect(200);
 
-    expect(response.body).toEqual({ ...publicUser, onboardingRequired: false, token: expect.any(String) });
+    expect(response.body).toEqual({ ...publicUser, emailVerified: true, onboardingRequired: false, token: expect.any(String) });
     expect(response.headers['cache-control']).toBe('no-store');
     expect(repository.findUserByEmail).toHaveBeenCalledWith(publicUser.email);
 
@@ -110,13 +121,14 @@ describe('Auth endpoints', () => {
   });
 
   it('registers without a username, hashes the password, and creates a login session', async () => {
-    repository.createPasswordUser.mockResolvedValue({ ...publicUser, username: null });
+    repository.findUserByEmail.mockResolvedValue(null);
+    repository.createPasswordUser.mockResolvedValue({ ...publicUser, username: null, emailVerifiedAt });
     const response = await request(app.getHttpServer()).post('/auth/register')
-      .send({ fullName: ' Login Test ', email: ' LOGIN@EXAMPLE.COM ', password })
+      .send({ fullName: ' Login Test ', email: ' LOGIN@EXAMPLE.COM ', password, code: '012345' })
       .expect(201);
 
     expect(response.body).toEqual({
-      ...publicUser, username: null, onboardingRequired: true, token: expect.any(String),
+      ...publicUser, emailVerified: true, username: null, onboardingRequired: true, token: expect.any(String),
     });
     const input = repository.createPasswordUser.mock.calls[0]![0];
     expect(input).toEqual({
@@ -128,9 +140,62 @@ describe('Auth endpoints', () => {
     expect(response.headers['cache-control']).toBe('no-store');
   });
 
+  it('sends a verification email to a normalized address without exposing the code', async () => {
+    const expiresAt = new Date(Date.now() + 15 * 60_000);
+    emailVerification.start.mockResolvedValue({ expiresAt });
+    const response = await request(app.getHttpServer()).post('/auth/email-verifications')
+      .send({ email: ' LOGIN@EXAMPLE.COM ' }).expect(202);
+    expect(response.body).toEqual({ expiresAt: expiresAt.toISOString() });
+    expect(emailVerification.start).toHaveBeenCalledWith(publicUser.email, expect.any(String));
+  });
+
+  it('requires a six-digit code before creating a password account', async () => {
+    const body = { fullName: publicUser.fullName, email: publicUser.email, password };
+    await request(app.getHttpServer()).post('/auth/register').send(body).expect(400);
+    expect(repository.createPasswordUser).not.toHaveBeenCalled();
+    expect(repository.createSession).not.toHaveBeenCalled();
+    repository.createPasswordUser.mockResolvedValue({ ...publicUser, username: null, emailVerifiedAt });
+    const registration = await request(app.getHttpServer()).post('/auth/register').send({ ...body, code: '012345' }).expect(201);
+    expect(registration.body).toMatchObject({ emailVerified: true, username: null, onboardingRequired: true });
+    expect(repository.createPasswordUser.mock.calls[0]![1]).toBe('012345');
+  });
+
+  it('rejects a failed code check without issuing session cookies', async () => {
+    repository.findUserByEmail.mockResolvedValue(null);
+    repository.createPasswordUser.mockResolvedValue('invalid');
+    const response = await request(app.getHttpServer()).post('/auth/register')
+      .send({ fullName: publicUser.fullName, email: publicUser.email, password, code: '012345' }).expect(401);
+    expect(response.headers['set-cookie']).toBeUndefined();
+    expect(repository.createSession).not.toHaveBeenCalled();
+  });
+
+  it('verifies an existing mailbox and lets another device refresh its existing session', async () => {
+    repository.findEmailVerificationForUser.mockResolvedValue({ emailVerifiedAt: null });
+    repository.verifyExistingAccount.mockResolvedValue({ ...publicUser, emailVerifiedAt });
+    const refreshToken = 'a'.repeat(64);
+    const expiresAt = new Date(Date.now() + 86400000);
+    repository.findSessionByRefreshTokenHash.mockResolvedValueOnce({
+      userId: publicUser.id, expiresAt, emailVerifiedAt: null, user: { emailVerifiedAt: null },
+    }).mockResolvedValueOnce({
+      userId: publicUser.id, expiresAt, emailVerifiedAt, user: { emailVerifiedAt },
+    });
+    const refresh = () => request(app.getHttpServer()).post('/auth/refresh').set('Cookie', `refresh_token=${refreshToken}`);
+    const before = await refresh().expect(200);
+    expect(jwt.decode(before.body.token)).toMatchObject({ emailVerifiedAt: null });
+    const token = await jwt.signAsync({ sub: publicUser.id, emailVerifiedAt: null });
+    const response = await request(app.getHttpServer()).post('/auth/email-verifications/confirm')
+      .set('Cookie', `access_token=${token}`).send({ code: '012345' }).expect(200);
+    expect(repository.verifyExistingAccount).toHaveBeenCalledExactlyOnceWith(publicUser.id, '012345', expect.any(String));
+    expect(repository.createSession).toHaveBeenCalledWith(expect.objectContaining({ emailVerifiedAt }), publicUser.email);
+    expect(response.headers['set-cookie']).toHaveLength(2);
+    const after = await refresh().expect(200);
+    expect(jwt.decode(after.body.token)).toMatchObject({ emailVerifiedAt: emailVerifiedAt.getTime() });
+    expect(after.headers['set-cookie']).toHaveLength(1);
+  });
+
   it('lets a user log back in and resume unfinished username selection', async () => {
     repository.findUserByEmail.mockResolvedValue({
-      ...publicUser, username: null, signInMethod: SignInMethod.PASSWORD, passwordHash,
+      ...publicUser, username: null, emailVerifiedAt, signInMethod: SignInMethod.PASSWORD, passwordHash,
     });
     const response = await request(app.getHttpServer()).post('/auth/login')
       .send({ email: publicUser.email, password }).expect(200);
@@ -147,28 +212,24 @@ describe('Auth endpoints', () => {
     { fullName: publicUser.fullName, email: publicUser.email },
     { fullName: publicUser.fullName, email: publicUser.email, password: 'é'.repeat(37) },
   ])('rejects invalid registration input (%j)', async body => {
-    await request(app.getHttpServer()).post('/auth/register').send(body).expect(400);
+    await request(app.getHttpServer()).post('/auth/register').send({ code: '012345', ...body }).expect(400);
     expect(repository.createPasswordUser).not.toHaveBeenCalled();
     expect(repository.createSession).not.toHaveBeenCalled();
   });
 
-  it.each([SignInMethod.PASSWORD, SignInMethod.GOOGLE])('handles a duplicate registration email (%s)', async method => {
+  it('returns a conflict for a duplicate password signup', async () => {
     repository.createPasswordUser.mockRejectedValue(new DuplicateAccountError('Email is already in use'));
-    repository.findUserByEmail.mockResolvedValue({ ...publicUser, passwordHash, signInMethod: method });
-    const response = await request(app.getHttpServer()).post('/auth/register')
-      .send({ fullName: publicUser.fullName, email: publicUser.email, password }).expect(409);
-    expect(response.body.message).toBe(method === SignInMethod.GOOGLE
-      ? 'This email uses Google sign-in. Continue with Google'
-      : 'Email is already in use');
+    await request(app.getHttpServer()).post('/auth/register')
+      .send({ fullName: publicUser.fullName, email: publicUser.email, password, code: '012345' }).expect(409);
     expect(repository.createSession).not.toHaveBeenCalled();
-    expect(response.headers['set-cookie']).toBeUndefined();
   });
 
   it('sends no cookies when registration session creation fails', async () => {
-    repository.createPasswordUser.mockResolvedValue({ ...publicUser, username: null });
+    repository.findUserByEmail.mockResolvedValue(null);
+    repository.createPasswordUser.mockResolvedValue({ ...publicUser, username: null, emailVerifiedAt });
     repository.createSession.mockRejectedValue(new Error('database unavailable'));
     const response = await request(app.getHttpServer()).post('/auth/register')
-      .send({ fullName: publicUser.fullName, email: publicUser.email, password }).expect(500);
+      .send({ fullName: publicUser.fullName, email: publicUser.email, password, code: '012345' }).expect(500);
     expect(response.headers['set-cookie']).toBeUndefined();
   });
 
@@ -193,12 +254,12 @@ describe('Auth endpoints', () => {
       if (scenario === 'wrong password') submittedPassword = 'wrong-password';
       if (scenario === 'missing hash') {
         repository.findUserByEmail.mockResolvedValue({
-          ...publicUser, signInMethod: SignInMethod.PASSWORD, passwordHash: null,
+          ...publicUser, emailVerifiedAt, signInMethod: SignInMethod.PASSWORD, passwordHash: null,
         });
       }
       if (scenario === 'Google account') {
         repository.findUserByEmail.mockResolvedValue({
-          ...publicUser, signInMethod: SignInMethod.GOOGLE, passwordHash: null,
+          ...publicUser, emailVerifiedAt, signInMethod: SignInMethod.GOOGLE, passwordHash: null,
         });
       }
       if (scenario === 'overlong UTF-8 password') submittedPassword = 'é'.repeat(37);
@@ -221,6 +282,8 @@ describe('Auth endpoints', () => {
     repository.findSessionByRefreshTokenHash.mockResolvedValue({
       userId: publicUser.id,
       expiresAt,
+      emailVerifiedAt,
+      user: { emailVerifiedAt },
     });
 
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -265,6 +328,8 @@ describe('Auth endpoints', () => {
     repository.findSessionByRefreshTokenHash.mockResolvedValue(scenario === 'unknown' ? null : {
       userId: publicUser.id,
       expiresAt: new Date(Date.now() - 1000),
+      emailVerifiedAt,
+      user: { emailVerifiedAt },
     });
     const response = await request(app.getHttpServer())
       .post('/auth/refresh')
@@ -273,6 +338,15 @@ describe('Auth endpoints', () => {
     expect(response.body.message).toBe('Invalid or expired refresh token');
     expect(response.headers['set-cookie']).toBeUndefined();
     expect(repository.createSession).not.toHaveBeenCalled();
+  });
+
+  it('rejects a refresh session whose verification timestamp belongs to an earlier email association', async () => {
+    repository.findSessionByRefreshTokenHash.mockResolvedValue({
+      userId: publicUser.id, expiresAt: new Date(Date.now() + 86400000), emailVerifiedAt,
+      user: { emailVerifiedAt: null },
+    });
+    await request(app.getHttpServer()).post('/auth/refresh')
+      .set('Cookie', `refresh_token=${'b'.repeat(64)}`).expect(401);
   });
 
   it('sends no access cookie if the refresh session lookup fails', async () => {

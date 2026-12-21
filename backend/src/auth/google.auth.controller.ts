@@ -1,4 +1,4 @@
-import { Body, Controller, Cookies, Get, Header, HttpCode, HttpStatus, Post, Res, ValidationPipe } from '@nestjs/common';
+import { Body, Controller, Cookies, Get, Header, HttpCode, HttpStatus, Ip, Post, Res, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Response } from 'express';
 import { AUTH_COOKIE_NAMES, createAuthCookieOptions, createGoogleCookieClearOptions, createGoogleCookieOptions } from './auth.cookies.js';
@@ -35,7 +35,9 @@ export class GoogleAuthController {
         this.clearGoogleCookie(response, AUTH_COOKIE_NAMES.googleNonce);
         if (result.requiresSignup) {
             response.cookie(AUTH_COOKIE_NAMES.googleSignup, result.signupToken, createGoogleCookieOptions(this.isProduction));
-            return { requiresSignup: true, profile: result.profile };
+            return {
+                requiresSignup: true, requiresEmailVerification: result.requiresEmailVerification, profile: result.profile,
+            };
         }
 
         this.clearGoogleCookie(response, AUTH_COOKIE_NAMES.googleSignup);
@@ -48,9 +50,10 @@ export class GoogleAuthController {
     async register(
         @Body(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })) body: GoogleRegisterDto,
         @Cookies(AUTH_COOKIE_NAMES.googleSignup) signupCookie: unknown,
+        @Ip() ip: string,
         @Res({ passthrough: true }) response: Response,
     ) {
-        const session = await this.googleAuthService.register(body, signupCookie);
+        const session = await this.googleAuthService.register(body, signupCookie, ip);
         this.clearGoogleCookie(response, AUTH_COOKIE_NAMES.googleSignup);
         return this.sendSession(response, session);
     }

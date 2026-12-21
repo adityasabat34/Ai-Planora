@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing';
+import { AuthRepository } from '../src/auth/auth.repository.js';
 import type { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -8,6 +9,7 @@ import { PrismaService } from '../src/database/prisma.service.js';
 import { Prisma } from '../src/generated/prisma/client.js';
 import { EVENT_TRASH_RETENTION_MS } from '../src/events/events.constants.js';
 import type { PublicUser } from '../src/auth/auth.types.js';
+import { verifiedAuthRepository, verifiedEmailClaims } from './fixtures/verified-email.js';
 
 describe('Event recycle bin', () => {
   let app: INestApplication;
@@ -36,6 +38,7 @@ describe('Event recycle bin', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(now);
     const module = await Test.createTestingModule({ imports: [EventsModule] })
+      .overrideProvider(AuthRepository).useValue(verifiedAuthRepository)
       .overrideProvider(PrismaService).useValue({
         ...database, $transaction: (work: (tx: typeof database) => Promise<unknown>) => work(database),
       })
@@ -44,7 +47,7 @@ describe('Event recycle bin', () => {
       })).compile();
     app = module.createNestApplication({ logger: false });
     await app.init();
-    cookie = `access_token=${await module.get(JwtService).signAsync({ sub: user.id })}`;
+    cookie = `access_token=${await module.get(JwtService).signAsync(verifiedEmailClaims(user.id))}`;
   });
 
   beforeEach(() => {

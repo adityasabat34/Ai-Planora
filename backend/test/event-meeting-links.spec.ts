@@ -1,4 +1,5 @@
 import type { INestApplication } from '@nestjs/common';
+import { AuthRepository } from '../src/auth/auth.repository.js';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
@@ -6,6 +7,7 @@ import { IncomingMessage, ServerResponse, type Server } from 'node:http';
 import { Socket } from 'node:net';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { EventsModule } from '../src/events/events.module.js';
+import { verifiedAuthRepository, verifiedEmailClaims } from './fixtures/verified-email.js';
 
 describe('Event meeting links', () => {
   const owner = {
@@ -33,14 +35,15 @@ describe('Event meeting links', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [EventsModule] })
+      .overrideProvider(AuthRepository).useValue(verifiedAuthRepository)
       .overrideProvider(PrismaService).useValue({ ...db, $transaction: (work: (tx: typeof db) => Promise<unknown>) => work(db) })
       .overrideProvider(ConfigService).useValue(new ConfigService({ JWT_ACCESS_SECRET: 'meeting-link-test-secret' }))
       .compile();
     app = module.createNestApplication({ logger: false });
     await app.init();
     const jwt = module.get(JwtService);
-    ownerCookie = `access_token=${await jwt.signAsync({ sub: owner.id })}`;
-    attendeeCookie = `access_token=${await jwt.signAsync({ sub: attendee.id })}`;
+    ownerCookie = `access_token=${await jwt.signAsync(verifiedEmailClaims(owner.id))}`;
+    attendeeCookie = `access_token=${await jwt.signAsync(verifiedEmailClaims(attendee.id))}`;
   });
 
   beforeEach(() => {
@@ -118,7 +121,7 @@ describe('Event meeting links', () => {
       status: 200, body: { meetingLink: link, awaitingReconfirmation },
     });
     expect(db.event.findUnique).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      where: { id: saved.id, deletedAt: null, OR: [{ ownerId: viewer.id }, { members: { some: { userId: viewer.id } } }] },
+      where: { id: saved.id, deletedAt: null, OR: [{ ownerId: viewer.id }, { members: { some: { userId: viewer.id, user: { emailVerifiedAt: { not: null } } } } }] },
       select: expect.objectContaining({ meetingLink: true }),
     }));
   });

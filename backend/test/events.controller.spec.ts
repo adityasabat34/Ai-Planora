@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing';
+import { AuthRepository } from '../src/auth/auth.repository.js';
 import type { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -8,6 +9,7 @@ import { PrismaService } from '../src/database/prisma.service.js';
 import { Prisma } from '../src/generated/prisma/client.js';
 import type { PublicUser } from '../src/auth/auth.types.js';
 import type { CreateEventInput } from '../src/events/events.types.js';
+import { verifiedAuthRepository, verifiedEmailClaims } from './fixtures/verified-email.js';
 
 describe('Events endpoints', () => {
   let app: INestApplication;
@@ -34,6 +36,7 @@ describe('Events endpoints', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [EventsModule] })
+      .overrideProvider(AuthRepository).useValue(verifiedAuthRepository)
       .overrideProvider(PrismaService).useValue({
         ...database, $transaction: (work: (tx: typeof database) => Promise<unknown>) => work(database),
       })
@@ -42,7 +45,7 @@ describe('Events endpoints', () => {
       })).compile();
     app = module.createNestApplication({ logger: false });
     await app.init();
-    cookie = `access_token=${await module.get(JwtService).signAsync({ sub: user.id })}`;
+    cookie = `access_token=${await module.get(JwtService).signAsync(verifiedEmailClaims(user.id))}`;
   });
 
   beforeEach(() => {
@@ -68,7 +71,7 @@ describe('Events endpoints', () => {
       expect(findEvent).toHaveBeenCalledExactlyOnceWith({
         where: {
           id: savedEvent.id, deletedAt: null,
-          OR: [{ ownerId: user.id }, { members: { some: { userId: user.id } } }],
+          OR: [{ ownerId: user.id }, { members: { some: { userId: user.id, user: { emailVerifiedAt: { not: null } } } } }],
         },
         select: {
           id: true, ownerId: true, title: true, startTime: true, endTime: true,
@@ -85,7 +88,7 @@ describe('Events endpoints', () => {
       findEvent.mockResolvedValue({
         ...savedEvent, scheduleVersion: 3, members: [{ privateNote: null, confirmedScheduleVersion: 1 }],
       });
-      const attendeeCookie = `access_token=${await app.get(JwtService).signAsync({ sub: attendee.id })}`;
+      const attendeeCookie = `access_token=${await app.get(JwtService).signAsync(verifiedEmailClaims(attendee.id))}`;
       const response = await request(app.getHttpServer()).get(`/events/${savedEvent.id}`)
         .set('Cookie', attendeeCookie).expect(200);
       expect(response.body).toMatchObject({ scheduleVersion: 3, awaitingReconfirmation: true, previousSchedule: null });
@@ -109,13 +112,13 @@ describe('Events endpoints', () => {
       findUnique.mockResolvedValue(otherUser);
       findEvent.mockResolvedValue(null);
       const jwt = app.get(JwtService);
-      const otherCookie = `access_token=${await jwt.signAsync({ sub: otherUser.id })}`;
+      const otherCookie = `access_token=${await jwt.signAsync(verifiedEmailClaims(otherUser.id))}`;
       const response = await request(app.getHttpServer()).get(`/events/${savedEvent.id}`)
         .set('Cookie', otherCookie).expect(404);
       expect(findEvent).toHaveBeenCalledWith(expect.objectContaining({
         where: {
           id: savedEvent.id, deletedAt: null,
-          OR: [{ ownerId: otherUser.id }, { members: { some: { userId: otherUser.id } } }],
+          OR: [{ ownerId: otherUser.id }, { members: { some: { userId: otherUser.id, user: { emailVerifiedAt: { not: null } } } } }],
         },
       }));
       expect(response.body.message).toBe('Event not found');

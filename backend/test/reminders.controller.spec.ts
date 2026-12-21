@@ -1,4 +1,5 @@
 import type { INestApplication } from '@nestjs/common';
+import { AuthRepository } from '../src/auth/auth.repository.js';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
@@ -6,6 +7,7 @@ import { IncomingMessage, ServerResponse, type Server } from 'node:http';
 import { Socket } from 'node:net';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { RemindersModule } from '../src/reminders/reminders.module.js';
+import { verifiedAuthRepository, verifiedEmailClaims } from './fixtures/verified-email.js';
 
 describe('Standalone reminders', () => {
   const user = {
@@ -30,6 +32,7 @@ describe('Standalone reminders', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [RemindersModule] })
+      .overrideProvider(AuthRepository).useValue(verifiedAuthRepository)
       .overrideProvider(PrismaService).useValue({
         user: { findUnique: findUser }, reminder: { deleteMany }, $transaction: transaction,
       })
@@ -37,7 +40,7 @@ describe('Standalone reminders', () => {
       .compile();
     app = module.createNestApplication({ logger: false });
     await app.init();
-    cookie = `access_token=${await module.get(JwtService).signAsync({ sub: user.id })}`;
+    cookie = `access_token=${await module.get(JwtService).signAsync(verifiedEmailClaims(user.id))}`;
   });
 
   beforeEach(() => {

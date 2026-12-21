@@ -56,7 +56,7 @@ export class InvitationsRepository {
     await lockInvitationEmail(tx, email);
     // Keep a matching account alive until the invitation referencing it has been saved.
     const [recipient] = await tx.$queryRaw<{ id: string }[]>`
-      SELECT "id" FROM "User" WHERE "email" = ${email} FOR KEY SHARE`;
+      SELECT "id" FROM "User" WHERE "email" = ${email} AND "emailVerifiedAt" IS NOT NULL FOR KEY SHARE`;
     return recipient?.id ?? null;
   }
 
@@ -118,8 +118,10 @@ export class InvitationsRepository {
 
   findPreviewForRecipient(recipientId: string, invitationId: string) {
     return this.prisma.$transaction(async tx => {
+      const email = await this.verifiedEmail(tx, recipientId);
+      if (!email) return null;
       const preview = await tx.eventInvitation.findUnique({
-        where: { id: invitationId, inviteeUserId: recipientId, event: { deletedAt: null } },
+        where: { id: invitationId, inviteeUserId: recipientId, inviteeEmail: email, event: { deletedAt: null } },
         select: {
           id: true,
           status: true,
@@ -155,7 +157,8 @@ export class InvitationsRepository {
         JOIN "EventInvitation" i ON i."eventId" = e."id"
         JOIN "User" u ON u."id" = i."inviteeUserId"
         WHERE i."id" = ${invitationId}::uuid AND u."id" = ${recipientId}::uuid AND e."deletedAt" IS NULL
-        FOR NO KEY UPDATE OF e FOR KEY SHARE OF u`;
+          AND u."emailVerifiedAt" IS NOT NULL AND i."inviteeEmail" = u.email
+        FOR NO KEY UPDATE OF e FOR SHARE OF u`;
       if (!event) return work(tx, null);
 
       await tx.$executeRaw(invitationTimeZone);
@@ -186,13 +189,20 @@ export class InvitationsRepository {
   findForRecipient(recipientId: string, take: number, cursor?: string) {
     return this.prisma.$transaction(async tx => {
       await tx.$executeRaw(invitationTimeZone);
+      const email = await this.verifiedEmail(tx, recipientId);
+      if (!email) return [];
       return tx.eventInvitation.findMany({
-        where: { inviteeUserId: recipientId, event: { deletedAt: null } },
+        where: { inviteeUserId: recipientId, inviteeEmail: email, event: { deletedAt: null } },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         cursor: cursor ? { id: cursor } : undefined,
         take,
         select: inboxInvitationSelect,
       });
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  }
+
+  private async verifiedEmail(tx: Prisma.TransactionClient, id: string) {
+    const user = await tx.user.findUnique({ where: { id, emailVerifiedAt: { not: null } }, select: { email: true } });
+    return user?.email;
   }
 }

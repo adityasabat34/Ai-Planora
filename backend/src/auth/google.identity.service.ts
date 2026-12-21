@@ -32,10 +32,13 @@ export class GoogleIdentityService {
                 throw new Error('Invalid Google identity');
             }
 
+            const email = payload.email.trim().toLowerCase();
             return {
                 googleSub: payload.sub,
-                email: payload.email.trim().toLowerCase(),
+                email,
                 fullName: typeof payload.name === 'string' ? payload.name.trim().slice(0, 100) : '',
+                // Google is authoritative for Gmail and for verified Workspace mailboxes.
+                authoritativeEmail: email.endsWith('@gmail.com') || (typeof payload.hd === 'string' && payload.hd.trim().length > 0),
             };
         } catch {
             throw new UnauthorizedException('Invalid or expired Google identity token');

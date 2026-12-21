@@ -209,9 +209,10 @@ export class EventsRepository {
       const [event] = await tx.$queryRaw<EventSchedule[]>`
         SELECT e."startTime", e."endTime", e."scheduleVersion" FROM "Event" e
         JOIN "EventMember" m ON m."eventId" = e."id"
+        JOIN "User" u ON u.id = m."userId" AND u."emailVerifiedAt" IS NOT NULL
         WHERE e."id" = ${eventId}::uuid AND m."userId" = ${userId}::uuid
           AND e."deletedAt" IS NULL AND e."ownerId" <> m."userId"
-        FOR NO KEY UPDATE OF e`;
+        FOR NO KEY UPDATE OF e FOR SHARE OF u`;
       if (!event) return work(tx, null);
 
       const membership = await tx.eventMember.findUnique({

@@ -30,6 +30,22 @@ The organizer and current attendees can post and list comments, including attend
 
 Each comment includes `id`, `noticeId`, `body`, `createdAt`, and its author's `id`, `fullName`, and `username` in `author`. An empty thread returns `items: []` and `nextCursor: null`. The same authentication and error statuses apply as for notices.
 
+## Event photos API
+
+An event can have zero to five photos. The organizer can add JPEG, PNG, or WebP photos up to 3 MB each from event creation until its end time. The organizer can remove an existing photo and free its slot. Current attendees, including those awaiting reconfirmation, can view the gallery after the event ends. Moving the event to Trash hides its photos until restoration.
+
+Event photos use the same [private R2 bucket configuration](#r2-configuration) as chat attachments. Send the access cookie with each Planora request. The account must have completed username setup.
+
+| Route | Result |
+| --- | --- |
+| `POST /events/:eventId/photo-uploads` | Send `fileName`, `contentType`, and `sizeBytes`. Returns `201` with `id`, `url`, `method`, `expiresAt`, and `uploadToken`. The signed `PUT` lasts up to five minutes and expires by the event's scheduled end at issuance. |
+| `POST /events/:eventId/photo-uploads/:photoId/completions` | After the direct `PUT`, send the `uploadToken` and R2's `etag` including quotes. Returns `201` with the saved photo and its `Location` header. Planora verifies file size, image type, ownership, upload deadline, and available gallery space. |
+| `GET /events/:eventId/photos` | Returns `200` with the event's photos, oldest first. An empty gallery returns `[]`. |
+| `GET /events/:eventId/photos/:photoId` | Returns `302` with an inline R2 preview link valid for 60 seconds. |
+| `DELETE /events/:eventId/photos/:photoId` | Removes the photo from the gallery and returns `204`. The cleanup job retries deletion of unreferenced objects after a storage failure. |
+
+Photo responses include `id`, `eventId`, `fileName`, `contentType`, `sizeBytes`, and `uploadedAt`. Invalid upload metadata returns `400`, inaccessible events and photos return `404`, closed upload windows or full galleries return `409`, and mismatched image bytes return `415`. A completion retry for a saved photo returns that photo while the organizer retains access. If R2 closed the session and the photo was never saved, the organizer can start a new upload.
+
 ## Private chat attachments
 
 An `EventChatAttachment` belongs to one chat message. PostgreSQL stores the private object key, display file name, validated content type, size in bytes, and time R2 completed the upload. The parent message supplies the event and sender. Each upload request saves one file.

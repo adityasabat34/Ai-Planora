@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing';
+import { AuthRepository } from '../src/auth/auth.repository.js';
 import type { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -7,6 +8,7 @@ import { EventsModule } from '../src/events/events.module.js';
 import { PrismaService } from '../src/database/prisma.service.js';
 import type { PublicUser } from '../src/auth/auth.types.js';
 import type { Prisma } from '../src/generated/prisma/client.js';
+import { verifiedAuthRepository, verifiedEmailClaims } from './fixtures/verified-email.js';
 
 describe('GET /events', () => {
   let app: INestApplication;
@@ -22,6 +24,7 @@ describe('GET /events', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [EventsModule] })
+      .overrideProvider(AuthRepository).useValue(verifiedAuthRepository)
       .overrideProvider(PrismaService).useValue({ user: { findUnique: findUser }, event: { findMany } })
       .overrideProvider(ConfigService).useValue(new ConfigService({
         JWT_ACCESS_SECRET: 'event-list-secret-used-only-in-tests', NODE_ENV: 'test',
@@ -29,7 +32,7 @@ describe('GET /events', () => {
     app = module.createNestApplication({ logger: false });
     await app.init();
     jwt = module.get(JwtService);
-    cookie = `access_token=${await jwt.signAsync({ sub: user.id })}`;
+    cookie = `access_token=${await jwt.signAsync(verifiedEmailClaims(user.id))}`;
   });
 
   beforeEach(() => {
@@ -53,7 +56,7 @@ describe('GET /events', () => {
     expect(response.headers['cache-control']).toBe('no-store');
     expect(findMany).toHaveBeenCalledExactlyOnceWith({
       where: {
-        OR: [{ ownerId: user.id }, { members: { some: { userId: user.id } } }],
+        OR: [{ ownerId: user.id }, { members: { some: { userId: user.id, user: { emailVerifiedAt: { not: null } } } } }],
         deletedAt: null, startTime: { lt: new Date(range.to) }, endTime: { gt: new Date(range.from) },
       },
       orderBy: [{ startTime: 'asc' }, { id: 'asc' }],
@@ -82,10 +85,10 @@ describe('GET /events', () => {
   it('uses the verified account ID for each calendar query', async () => {
     const otherUser = { ...user, id: '97356276-fcad-4ca2-bd41-091ce2344ebe' };
     findUser.mockResolvedValue(otherUser);
-    const otherCookie = `access_token=${await jwt.signAsync({ sub: otherUser.id })}`;
+    const otherCookie = `access_token=${await jwt.signAsync(verifiedEmailClaims(otherUser.id))}`;
     await request(app.getHttpServer()).get('/events').set('Cookie', otherCookie).query(range).expect(200);
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ OR: [{ ownerId: otherUser.id }, { members: { some: { userId: otherUser.id } } }] }),
+      where: expect.objectContaining({ OR: [{ ownerId: otherUser.id }, { members: { some: { userId: otherUser.id, user: { emailVerifiedAt: { not: null } } } } }] }),
     }));
   });
 

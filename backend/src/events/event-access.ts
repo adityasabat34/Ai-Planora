@@ -2,7 +2,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 
 export function visibleEventWhere(viewerId: string) {
   return {
-    OR: [{ ownerId: viewerId }, { members: { some: { userId: viewerId } } }],
+    OR: [{ ownerId: viewerId }, { members: { some: { userId: viewerId, user: { emailVerifiedAt: { not: null } } } } }],
     deletedAt: null,
   } satisfies Prisma.EventWhereInput;
 }
@@ -24,7 +24,7 @@ export function visibleGroupEventWhere(eventId: string, viewerId: string): Prism
 
 export const eventChatParticipantsSelect = {
   ownerId: true,
-  members: { select: { userId: true } },
+  members: { where: { user: { emailVerifiedAt: { not: null } } }, select: { userId: true } },
 } satisfies Prisma.EventSelect;
 
 export function eventChatParticipantIds(

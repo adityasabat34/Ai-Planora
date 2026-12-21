@@ -48,7 +48,8 @@ describe('In-app notifications', () => {
   afterAll(async () => { await module?.close(); });
 
   it('saves the invitation notification for the linked recipient with duplicate protection', async () => {
-    tx.$queryRaw.mockResolvedValueOnce([event]).mockResolvedValueOnce([{ inviteeUserId }]);
+    const createdAt = new Date();
+    tx.$queryRaw.mockResolvedValueOnce([event]).mockResolvedValueOnce([{ inviteeUserId, createdAt }]);
 
     await processor.process(job);
 
@@ -60,7 +61,7 @@ describe('In-app notifications', () => {
     expect(tx.$queryRaw).toHaveBeenNthCalledWith(2, expect.any(Array), invitationId, 'PENDING');
     expect(tx.notification.createMany).toHaveBeenCalledExactlyOnceWith({
       data: {
-        recipientId: inviteeUserId, outboxEventId, eventId: event.id, type: EVENT_INVITATION_CREATED,
+        id: invitationId, recipientId: inviteeUserId, outboxEventId, eventId: event.id, type: EVENT_INVITATION_CREATED, createdAt,
         title: 'New event invitation', body: 'You were invited to “Weekend Plan”. Open your invitations to respond.',
       },
       skipDuplicates: true,

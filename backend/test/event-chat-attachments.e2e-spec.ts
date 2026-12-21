@@ -16,6 +16,7 @@ import { EVENT_TRASH_RETENTION_MS } from '../src/events/events.constants.js';
 import { EventsModule } from '../src/events/events.module.js';
 import { PrismaClient } from '../src/generated/prisma/client.js';
 import { NotificationsService } from '../src/notifications/notifications.service.js';
+import { emailVerifiedAt, verifiedEmailClaims } from './fixtures/verified-email.js';
 
 const testDatabaseUrl = process.env.PLANORA_TEST_DATABASE_URL;
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9ioAAAAASUVORK5CYII=', 'base64');
@@ -63,11 +64,11 @@ describe.runIf(testDatabaseUrl)('Private chat attachments and event photos with 
     const users = [ownerId, attendeeId, outsiderId, otherId];
     await db.user.createMany({ data: users.map(id => ({
       id, fullName: 'Attachment tester', username: id.replaceAll('-', '').slice(0, 30),
-      email: `${id}@example.test`, signInMethod: 'PASSWORD',
+      email: `${id}@example.test`, signInMethod: 'PASSWORD', emailVerifiedAt,
     })) });
     const jwt = module.get(JwtService);
     [ownerCookie, attendeeCookie, outsiderCookie, otherCookie] = await Promise.all(
-      users.map(async id => `access_token=${await jwt.signAsync({ sub: id })}`),
+      users.map(async id => `access_token=${await jwt.signAsync(verifiedEmailClaims(id))}`),
     );
   });
 

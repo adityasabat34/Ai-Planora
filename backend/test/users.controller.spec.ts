@@ -6,6 +6,7 @@ import request from 'supertest';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { UsersModule } from '../src/users/users.module.js';
 import { UsersRepository } from '../src/users/users.repository.js';
+import { emailVerifiedAt, verifiedEmailClaims } from './fixtures/verified-email.js';
 
 describe('GET /users/me', () => {
   let app: INestApplication;
@@ -23,7 +24,7 @@ describe('GET /users/me', () => {
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [UsersModule] })
       .overrideProvider(UsersRepository).useValue(repository)
-      .overrideProvider(PrismaService).useValue({})
+      .overrideProvider(PrismaService).useValue({ user: { findUnique: async () => ({ emailVerifiedAt }) } })
       .overrideProvider(ConfigService).useValue(new ConfigService({
         JWT_ACCESS_SECRET: 'users-test-secret-used-only-in-tests',
         NODE_ENV: 'test',
@@ -37,7 +38,7 @@ describe('GET /users/me', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
-    repository.findPublicUserById.mockResolvedValue(user);
+    repository.findPublicUserById.mockResolvedValue({ ...user, emailVerifiedAt });
   });
 
   afterAll(async () => {
@@ -45,14 +46,14 @@ describe('GET /users/me', () => {
   });
 
   it('uses the verified subject to fetch the public profile', async () => {
-    const token = await jwt.signAsync({ sub: user.id });
+    const token = await jwt.signAsync(verifiedEmailClaims(user.id));
     const response = await request(app.getHttpServer())
       .get('/users/me')
       .set('Cookie', `other_cookie=ignored; access_token=${token}`)
       .expect(200);
 
     expect(repository.findPublicUserById).toHaveBeenCalledWith(user.id);
-    expect(response.body).toEqual({ ...user, onboardingRequired: false });
+    expect(response.body).toEqual({ ...user, emailVerified: true, onboardingRequired: false });
     expect(response.headers['cache-control']).toBe('no-store');
   });
 
@@ -70,27 +71,27 @@ describe('GET /users/me', () => {
       let token: string;
       switch (scenario) {
         case 'expired':
-          token = await jwt.signAsync({ sub: user.id }, { expiresIn: -1 });
+          token = await jwt.signAsync(verifiedEmailClaims(user.id), { expiresIn: -1 });
           break;
         case 'wrong signature':
-          token = await jwt.signAsync({ sub: user.id }, { secret: 'different-secret' });
+          token = await jwt.signAsync(verifiedEmailClaims(user.id), { secret: 'different-secret' });
           break;
         case 'wrong algorithm':
-          token = await jwt.signAsync({ sub: user.id }, { algorithm: 'HS384' });
+          token = await jwt.signAsync(verifiedEmailClaims(user.id), { algorithm: 'HS384' });
           break;
         case 'missing subject':
           token = await jwt.signAsync({});
           break;
         case 'invalid subject':
-          token = await jwt.signAsync({ sub: 'invalid-uuid' });
+          token = await jwt.signAsync(verifiedEmailClaims('invalid-uuid'));
           break;
         case 'numeric subject':
-          token = await jwt.signAsync({ sub: 123 });
+          token = await jwt.signAsync({ sub: 123, emailVerifiedAt: emailVerifiedAt.getTime() });
           break;
         default:
           token = await new JwtService({
             secret: 'users-test-secret-used-only-in-tests',
-          }).signAsync({ sub: user.id });
+          }).signAsync(verifiedEmailClaims(user.id));
       }
 
       await request(app.getHttpServer())
@@ -103,7 +104,7 @@ describe('GET /users/me', () => {
 
   it('rejects a token when the account has been deleted', async () => {
     repository.findPublicUserById.mockResolvedValue(null);
-    const token = await jwt.signAsync({ sub: user.id });
+    const token = await jwt.signAsync(verifiedEmailClaims(user.id));
     await request(app.getHttpServer())
       .get('/users/me')
       .set('Cookie', `access_token=${token}`)
@@ -112,7 +113,7 @@ describe('GET /users/me', () => {
 
   it('keeps database failures as server errors', async () => {
     repository.findPublicUserById.mockRejectedValue(new Error('database unavailable'));
-    const token = await jwt.signAsync({ sub: user.id });
+    const token = await jwt.signAsync(verifiedEmailClaims(user.id));
     const response = await request(app.getHttpServer())
       .get('/users/me')
       .set('Cookie', `access_token=${token}`)

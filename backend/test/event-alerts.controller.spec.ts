@@ -1,4 +1,5 @@
 import type { INestApplication } from '@nestjs/common';
+import { AuthRepository } from '../src/auth/auth.repository.js';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
@@ -6,6 +7,7 @@ import { IncomingMessage, ServerResponse, type Server } from 'node:http';
 import { Socket } from 'node:net';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { EventsModule } from '../src/events/events.module.js';
+import { verifiedAuthRepository, verifiedEmailClaims } from './fixtures/verified-email.js';
 
 describe('Personal event alerts', () => {
   const user = {
@@ -36,6 +38,7 @@ describe('Personal event alerts', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [EventsModule] })
+      .overrideProvider(AuthRepository).useValue(verifiedAuthRepository)
       .overrideProvider(PrismaService).useValue({
         user: { findUnique: findUser }, event: { findUnique: findEvent, update: updateEvent },
         eventScheduleRevision: { create: createRevision }, eventAlert: { updateMany: carryDeliveries },
@@ -45,7 +48,7 @@ describe('Personal event alerts', () => {
       .compile();
     app = module.createNestApplication({ logger: false });
     await app.init();
-    cookie = `access_token=${await module.get(JwtService).signAsync({ sub: user.id })}`;
+    cookie = `access_token=${await module.get(JwtService).signAsync(verifiedEmailClaims(user.id))}`;
   });
 
   beforeEach(() => {
@@ -85,7 +88,7 @@ describe('Personal event alerts', () => {
   it('shows an alert as off until the caller sets one and scopes the read to their account', async () => {
     expect(await requestEvent('GET')).toEqual({ status: 200, body: { offsetMinutes: null } });
     expect(findEvent).toHaveBeenCalledExactlyOnceWith({
-      where: { id: event.id, deletedAt: null, OR: [{ ownerId: user.id }, { members: { some: { userId: user.id } } }] },
+      where: { id: event.id, deletedAt: null, OR: [{ ownerId: user.id }, { members: { some: { userId: user.id, user: { emailVerifiedAt: { not: null } } } } }] },
       select: { alerts: { where: { userId: user.id }, select: { offsetMinutes: true } } },
     });
   });

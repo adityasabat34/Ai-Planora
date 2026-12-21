@@ -10,7 +10,9 @@ import type { RegisterDto } from './dto/register.dto.js';
 import { SignInMethod } from '../generated/prisma/client.js';
 import type { LoginDto } from './dto/login.dto.js';
 import { AuthTokensService } from './auth.tokens.service.js';
-import type { AuthSession, PublicUser } from './auth.types.js';
+import type { AccountUser, AuthSession } from './auth.types.js';
+import { AuthVerificationEvents } from './auth-verification.events.js';
+import { rejectEmailVerification } from './email-verification.service.js';
 
 const BCRYPT_COST = 12;
 
@@ -19,22 +21,23 @@ export class AuthService {
     constructor(
         private readonly authRepository: AuthRepository,
         private readonly authTokensService: AuthTokensService,
+        private readonly verificationEvents: AuthVerificationEvents,
     ) { }
 
-    async register({ fullName, email, password }: RegisterDto) {
+    async register({ fullName, email, password, code }: RegisterDto, ip: string) {
         if (Buffer.byteLength(password, 'utf8') > 72) {
             throw new BadRequestException('Password must be at most 72 UTF-8 bytes');
         }
 
         const passwordHash = await bcrypt.hash(password, BCRYPT_COST);
-
-        let user: PublicUser;
         try {
-            user = await this.authRepository.createPasswordUser({
+            const result = await this.authRepository.createPasswordUser({
                 fullName,
                 email,
                 passwordHash,
-            });
+            }, code, ip);
+            if (typeof result === 'string') rejectEmailVerification(result);
+            return this.createSessionForUser(result);
         } catch (error) {
             if (error instanceof DuplicateAccountError) {
                 const existing = await this.authRepository.findUserByEmail(email);
@@ -47,7 +50,6 @@ export class AuthService {
             throw error;
         }
 
-        return this.createSessionForUser(user);
     }
 
     async login(input: LoginDto) {
@@ -55,18 +57,29 @@ export class AuthService {
         return this.createSessionForUser(user);
     }
 
-    async createSessionForUser(user: PublicUser): Promise<AuthSession> {
-        const tokens = await this.authTokensService.createTokens(user.id);
+    async verifyEmailCode(userId: string, code: string, ip: string) {
+        const user = await this.authRepository.verifyExistingAccount(userId, code, ip);
+        if (typeof user === 'string') rejectEmailVerification(user);
+        this.verificationEvents.emit('invalidated', user.id);
+        return this.createSessionForUser(user);
+    }
 
-        await this.authRepository.createSession({
+    async createSessionForUser(user: AccountUser): Promise<AuthSession> {
+        const tokens = await this.authTokensService.createTokens(user.id, user.emailVerifiedAt);
+
+        const session = await this.authRepository.createSession({
             userId: user.id,
             refreshTokenHash: tokens.refreshTokenHash,
             expiresAt: tokens.refreshExpiresAt,
-        });
+            emailVerifiedAt: user.emailVerifiedAt,
+        }, user.email);
+        const accessToken = session.emailVerifiedAt?.getTime() === user.emailVerifiedAt?.getTime()
+            ? tokens.accessToken
+            : await this.authTokensService.createAccessToken(user.id, session.emailVerifiedAt);
 
         return {
-            user,
-            accessToken: tokens.accessToken,
+            user: { ...user, emailVerifiedAt: session.emailVerifiedAt },
+            accessToken,
             refreshToken: tokens.refreshToken,
             refreshExpiresAt: tokens.refreshExpiresAt,
         };
@@ -93,7 +106,10 @@ export class AuthService {
             throw new UnauthorizedException('Invalid or expired refresh token');
         }
 
-        const accessToken = await this.authTokensService.createAccessToken(session.userId);
+        if (session.user.emailVerifiedAt?.getTime() !== session.emailVerifiedAt?.getTime()) {
+            throw new UnauthorizedException('Invalid or expired refresh token');
+        }
+        const accessToken = await this.authTokensService.createAccessToken(session.userId, session.emailVerifiedAt);
         return { accessToken, refreshExpiresAt: session.expiresAt };
     }
 
@@ -128,6 +144,7 @@ export class AuthService {
             fullName: user.fullName,
             email: user.email,
             username: user.username,
+            emailVerifiedAt: user.emailVerifiedAt,
         };
 
     }

@@ -11,6 +11,7 @@ import { NotificationsProcessor } from '../src/notifications/notifications.proce
 import { EVENT_ALERT_QUEUE, INVITATION_EMAIL_QUEUE, NOTIFICATION_QUEUE, REMINDER_QUEUE, type OutboxJobData } from '../src/outbox/outbox.constants.js';
 import { OutboxModule } from '../src/outbox/outbox.module.js';
 import { createRedisQueueOptions } from '../src/outbox/redis-queue.config.js';
+import { emailVerifiedAt } from './fixtures/verified-email.js';
 
 const testDatabaseUrl = process.env.PLANORA_TEST_DATABASE_URL;
 const testRedisPort = process.env.PLANORA_TEST_REDIS_PORT;
@@ -31,7 +32,7 @@ describe.runIf(testDatabaseUrl && testRedisPort)('In-app notifications with Redi
   beforeAll(async () => {
     db = new PrismaClient({ adapter: new PrismaPg({ connectionString: testDatabaseUrl }) });
     await db.user.createMany({ data: userIds.map(id => ({
-      id, fullName: 'Notification test user', email: `${id}@example.test`, signInMethod: 'PASSWORD',
+      id, fullName: 'Notification test user', email: `${id}@example.test`, signInMethod: 'PASSWORD', emailVerifiedAt,
     })) });
 
     module = await Test.createTestingModule({

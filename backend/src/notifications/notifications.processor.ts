@@ -42,28 +42,38 @@ export class NotificationsProcessor extends LoggedWorkerHost {
 
   private async saveInvitationNotification(outboxEventId: string, payload: Prisma.JsonValue) {
     const invitationId = getInvitationIdFromPayload(payload);
-    // The feed uses the retained outbox ID to link to the invitation after the outbox row is gone.
-    if (invitationId !== outboxEventId) throw new UnrecoverableError('Invalid invitation outbox payload');
+    // Accept an old queued reissue from before verification moved to registration.
+    if (!invitationId) throw new UnrecoverableError('Invalid invitation outbox payload');
+    if (invitationId !== outboxEventId) {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload) || payload.verificationCodeId !== outboxEventId) {
+        throw new UnrecoverableError('Invalid invitation outbox payload');
+      }
+    }
 
     await this.prisma.$transaction(async tx => {
       const event = await this.lockInvitationEvent(tx, invitationId);
       if (!event) return;
 
       // Read after taking the event lock. PostgreSQL compares the deadline on its own clock in any session time zone.
-      const [recipient] = await tx.$queryRaw<Pick<EventInvitation, 'inviteeUserId'>[]>`
-        SELECT "inviteeUserId" FROM "EventInvitation"
-        WHERE "id" = ${invitationId}::uuid AND "status" = ${InvitationStatus.PENDING}::"InvitationStatus"
-          AND "expiresAt" > statement_timestamp()`;
+      await tx.$executeRaw`SET LOCAL TIME ZONE 'UTC'`;
+      const [recipient] = await tx.$queryRaw<Pick<EventInvitation, 'inviteeUserId' | 'createdAt'>[]>`
+        SELECT i."inviteeUserId", i."createdAt" FROM "EventInvitation" i
+        JOIN "User" u ON u.id = i."inviteeUserId" AND u.email = i."inviteeEmail"
+        WHERE i.id = ${invitationId}::uuid AND i.status = ${InvitationStatus.PENDING}::"InvitationStatus"
+          AND i."expiresAt" > statement_timestamp() AND u."emailVerifiedAt" IS NOT NULL
+        FOR SHARE OF u`;
       if (!recipient?.inviteeUserId) return;
 
       await tx.notification.createMany({
         data: {
           recipientId: recipient.inviteeUserId,
-          outboxEventId,
+          id: invitationId,
+          outboxEventId: invitationId,
           eventId: event.id,
           type: NotificationEventType.EVENT_INVITATION_CREATED,
           title: 'New event invitation',
           body: `You were invited to “${event.title}”. Open your invitations to respond.`,
+          createdAt: recipient.createdAt,
         },
         skipDuplicates: true,
       });
@@ -129,7 +139,7 @@ export class NotificationsProcessor extends LoggedWorkerHost {
       if (!event) return;
 
       const recipients = await tx.eventMember.findMany({
-        where: { eventId, userId: { not: event.ownerId }, confirmedScheduleVersion: { lt: scheduleVersion } },
+        where: { eventId, userId: { not: event.ownerId }, user: { emailVerifiedAt: { not: null } }, confirmedScheduleVersion: { lt: scheduleVersion } },
         select: { userId: true },
         orderBy: { userId: 'asc' },
       });

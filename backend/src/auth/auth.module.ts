@@ -12,11 +12,15 @@ import { GoogleAuthController } from './google.auth.controller.js';
 import { GoogleAuthService } from './google.auth.service.js';
 import { GoogleIdentityService } from './google.identity.service.js';
 import { OAuth2Client } from 'google-auth-library';
+import { EmailVerificationService } from './email-verification.service.js';
+import { PlanoraMailModule } from '../common/mail/planora-mail.module.js';
+import { AuthVerificationEvents } from './auth-verification.events.js';
 
 @Module({
     imports: [
         ConfigModule.forRoot(),
         DatabaseModule,
+        PlanoraMailModule,
         JwtModule.registerAsync({
             imports: [ConfigModule],
             inject: [ConfigService],
@@ -26,9 +30,9 @@ import { OAuth2Client } from 'google-auth-library';
     controllers: [AuthController, GoogleAuthController],
     providers: [
         AuthService, AuthRepository, AuthTokensService, AccessTokenGuard,
-        GoogleAuthService, GoogleIdentityService,
+        GoogleAuthService, GoogleIdentityService, EmailVerificationService, AuthVerificationEvents,
         { provide: OAuth2Client, useFactory: () => new OAuth2Client() },
     ],
-    exports: [AccessTokenGuard, AuthTokensService, JwtModule],
+    exports: [AccessTokenGuard, AuthTokensService, AuthVerificationEvents, JwtModule],
 })
 export class AuthModule { }

@@ -13,7 +13,7 @@ export async function lockAlertEvent(tx: Prisma.TransactionClient, eventId: stri
 export async function hasEventAlertAccess(tx: Prisma.TransactionClient, event: Pick<Event, 'id' | 'ownerId'>, userId: string) {
   if (event.ownerId === userId) return true;
   return Boolean(await tx.eventMember.findUnique({
-    where: { eventId_userId: { eventId: event.id, userId } }, select: { userId: true },
+    where: { eventId_userId: { eventId: event.id, userId }, user: { emailVerifiedAt: { not: null } } }, select: { userId: true },
   }));
 }
 

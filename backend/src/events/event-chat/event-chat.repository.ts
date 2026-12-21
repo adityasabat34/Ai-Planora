@@ -122,7 +122,7 @@ export class EventChatRepository {
     // Include soft-deleted events so their previous bell entries can be cleared.
     return this.prisma.user.findMany({
       where: {
-        OR: [{ events: { some: { id: eventId } } }, { eventMemberships: { some: { eventId } } }],
+        OR: [{ events: { some: { id: eventId } } }, { emailVerifiedAt: { not: null }, eventMemberships: { some: { eventId } } }],
         chatMessageRecipients: { some: { readAt: null, message: { eventId } } },
       },
       select: { id: true },

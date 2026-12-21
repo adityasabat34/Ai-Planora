@@ -1,4 +1,5 @@
 import type { INestApplication } from '@nestjs/common';
+import { AuthRepository } from '../src/auth/auth.repository.js';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
@@ -7,6 +8,7 @@ import { Socket } from 'node:net';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { NotificationFeedRepository } from '../src/notifications/notification-feed.repository.js';
 import { NotificationsModule } from '../src/notifications/notifications.module.js';
+import { verifiedAuthRepository, verifiedEmailClaims } from './fixtures/verified-email.js';
 
 describe('GET /notifications', () => {
   const recipient = {
@@ -33,13 +35,14 @@ describe('GET /notifications', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [NotificationsModule] })
+      .overrideProvider(AuthRepository).useValue(verifiedAuthRepository)
       .overrideProvider(PrismaService).useValue({ user: { findUnique: findUser } })
       .overrideProvider(NotificationFeedRepository).useValue({ findPage: findNotifications })
       .overrideProvider(ConfigService).useValue(new ConfigService({ JWT_ACCESS_SECRET: 'notification-feed-test-secret' }))
       .compile();
     app = module.createNestApplication({ logger: false });
     await app.init();
-    cookie = `access_token=${await module.get(JwtService).signAsync({ sub: recipient.id })}`;
+    cookie = `access_token=${await module.get(JwtService).signAsync(verifiedEmailClaims(recipient.id))}`;
   });
 
   beforeEach(() => {

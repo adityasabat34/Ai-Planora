@@ -14,6 +14,7 @@ import { EventChatGateway } from '../src/events/event-chat/event-chat.gateway.js
 import { EventsModule } from '../src/events/events.module.js';
 import { PrismaClient } from '../src/generated/prisma/client.js';
 import { NotificationsService } from '../src/notifications/notifications.service.js';
+import { emailVerifiedAt, verifiedEmailClaims } from './fixtures/verified-email.js';
 
 const testDatabaseUrl = process.env.PLANORA_TEST_DATABASE_URL;
 
@@ -38,7 +39,7 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
   function chatUser(id: string) {
     return {
       id, fullName: 'Chat participant', email: `${id}@example.test`,
-      username: id.replaceAll('-', '').slice(0, 30), signInMethod: 'PASSWORD' as const,
+      username: id.replaceAll('-', '').slice(0, 30), signInMethod: 'PASSWORD' as const, emailVerifiedAt,
     };
   }
 
@@ -47,7 +48,7 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
     const id = randomUUID();
     await db.user.create({ data: chatUser(id) });
     userIds.push(id);
-    return { id, cookie: `access_token=${await jwt.signAsync({ sub: id })}` };
+    return { id, cookie: `access_token=${await jwt.signAsync(verifiedEmailClaims(id))}` };
   }
 
   beforeAll(async () => {
@@ -69,7 +70,7 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
     jwt = module.get(JwtService);
     authTokens = module.get(AuthTokensService);
     [ownerCookie, attendeeCookie, inviteeCookie] = await Promise.all(
-      [ownerId, attendeeId, inviteeId].map(async id => `access_token=${await jwt.signAsync({ sub: id })}`),
+      [ownerId, attendeeId, inviteeId].map(async id => `access_token=${await jwt.signAsync(verifiedEmailClaims(id))}`),
     );
   });
 
@@ -181,7 +182,7 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
   }
 
   async function signAccessToken(expiresIn: number, userId: string = attendeeId) {
-    const token = await jwt.signAsync({ sub: userId }, { expiresIn });
+    const token = await jwt.signAsync(verifiedEmailClaims(userId), { expiresIn });
     return { token, expiresAt: jwt.decode<{ exp: number }>(token).exp * 1000 };
   }
 
@@ -295,6 +296,10 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
     const createdAt = new Date(Date.now() - 60_000);
     const invitationId = randomUUID();
     const foreignId = randomUUID();
+    await db.eventInvitation.create({ data: {
+      id: invitationId, eventId: joined.id, inviteeUserId: reader.id, inviteeEmail: `${reader.id}@example.test`,
+      expiresAt: joined.startTime,
+    } });
     await db.notification.createMany({ data: [
       { id: invitation, recipientId: reader.id, eventId: joined.id, outboxEventId: invitationId,
         type: 'EVENT_INVITATION_CREATED', title: 'Invitation', body: 'Open invitation', createdAt, readAt: createdAt },
@@ -541,7 +546,7 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
 
   it('preserves the original recipients and removes chat access when an attendee declines', async () => {
     const event = await createEvent();
-    const uppercaseCookie = `access_token=${await jwt.signAsync({ sub: attendeeId.toUpperCase() })}`;
+    const uppercaseCookie = `access_token=${await jwt.signAsync(verifiedEmailClaims(attendeeId.toUpperCase()))}`;
     const attendeeSockets = await Promise.all([connectSocket(attendeeCookie), connectSocket(attendeeCookie)]);
     for (const socket of attendeeSockets) expect(await joinChat(socket, event.id)).toEqual({ ok: true });
     const first = await send(event.id).expect(201);
@@ -572,7 +577,7 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
   });
 
   it('rejects missing and expired cookies and a browser origin outside Planora', async () => {
-    const expired = await jwt.signAsync({ sub: attendeeId }, { expiresIn: -1 });
+    const expired = await jwt.signAsync(verifiedEmailClaims(attendeeId), { expiresIn: -1 });
     await expect(connectSocket()).rejects.toThrow('Unauthorized');
     await expect(connectSocket(`access_token=${expired}`)).rejects.toThrow('Unauthorized');
     await expect(connectSocket(attendeeCookie, 'https://unrelated.example.test')).rejects.toThrow('Unauthorized');
@@ -612,7 +617,7 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
   it('rejects malformed, expired, and different-account renewal tokens', async () => {
     const initial = await signAccessToken(30);
     const attendee = await connectSocket(`access_token=${initial.token}`);
-    const expired = await jwt.signAsync({ sub: attendeeId }, { expiresIn: -1 });
+    const expired = await jwt.signAsync(verifiedEmailClaims(attendeeId), { expiresIn: -1 });
     const other = await signAccessToken(60, ownerId);
 
     for (const token of [undefined, 42, 'malformed-token', expired, other.token]) {
@@ -656,9 +661,9 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
     const initial = await signAccessToken(30);
     const attendee = await connectSocket(`access_token=${initial.token}`);
     expect(await joinChat(attendee, event.id)).toEqual({ ok: true });
-    const session = await authTokens.createTokens(attendeeId);
+    const session = await authTokens.createTokens(attendeeId, emailVerifiedAt);
     await db.session.create({ data: {
-      userId: attendeeId, refreshTokenHash: session.refreshTokenHash, expiresAt: session.refreshExpiresAt,
+      userId: attendeeId, refreshTokenHash: session.refreshTokenHash, expiresAt: session.refreshExpiresAt, emailVerifiedAt,
     } });
 
     const refreshed = await request(app.getHttpServer()).post('/auth/refresh')
@@ -1048,7 +1053,7 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
     const phone = await connectSocket(attendeeCookie);
     expect(await online).toEqual({ eventId: event.id, userId: attendeeId, online: true });
 
-    const uppercaseCookie = `access_token=${await jwt.signAsync({ sub: attendeeId.toUpperCase() })}`;
+    const uppercaseCookie = `access_token=${await jwt.signAsync(verifiedEmailClaims(attendeeId.toUpperCase()))}`;
     const laptop = await connectSocket(uppercaseCookie);
     expect(await joinForPresence(laptop, event.id)).toEqual({ eventId: event.id, onlineUserIds: [ownerId, attendeeId] });
     expect(await laptop.timeout(3000).emitWithAck('chat:leave', { eventId: event.id })).toEqual({ ok: true });
@@ -1067,7 +1072,7 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
 
   it('enforces the per-account cap during concurrent handshakes and admits a replacement after disconnect', async () => {
     const event = await createEvent();
-    const uppercaseCookie = `access_token=${await jwt.signAsync({ sub: attendeeId.toUpperCase() })}`;
+    const uppercaseCookie = `access_token=${await jwt.signAsync(verifiedEmailClaims(attendeeId.toUpperCase()))}`;
     const attempts = await Promise.allSettled([attendeeCookie, uppercaseCookie, attendeeCookie].map(cookie => connectSocket(cookie)));
     const connections = attempts.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
     expect(connections).toHaveLength(2);
@@ -1157,7 +1162,7 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
     expect(await joinChat(attendee, event.id)).toEqual({ ok: false, code: 'EVENT_CHAT_NOT_FOUND' });
 
     const otherOnline = nextSocketEvent(owner, 'chat:presence');
-    await connectSocket(`access_token=${await jwt.signAsync({ sub: otherMemberId })}`);
+    await connectSocket(`access_token=${await jwt.signAsync(verifiedEmailClaims(otherMemberId))}`);
     expect(await otherOnline).toEqual({ eventId: event.id, userId: otherMemberId, online: true });
     expect(await joinForPresence(owner, event.id)).toEqual({ eventId: event.id, onlineUserIds: [ownerId, otherMemberId] });
     expect(updates.mock.calls).toEqual([
@@ -1174,7 +1179,7 @@ describe.runIf(testDatabaseUrl)('Event chat with PostgreSQL', () => {
     const owner = await connectSocket(ownerCookie);
     await joinForPresence(owner, event.id);
 
-    const shortLivedCookie = `access_token=${await jwt.signAsync({ sub: attendeeId }, { expiresIn: 3 })}`;
+    const shortLivedCookie = `access_token=${await jwt.signAsync(verifiedEmailClaims(attendeeId), { expiresIn: 3 })}`;
     const online = nextSocketEvent(owner, 'chat:presence');
     const attendee = await connectSocket(shortLivedCookie);
     const disconnected = nextSocketEvent(attendee, 'disconnect');

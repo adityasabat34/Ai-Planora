@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing';
+import { AuthRepository } from '../src/auth/auth.repository.js';
 import type { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -6,19 +7,20 @@ import request from 'supertest';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { Prisma } from '../src/generated/prisma/client.js';
 import { UsersModule } from '../src/users/users.module.js';
-import type { PublicUser } from '../src/auth/auth.types.js';
+import type { AccountUser } from '../src/auth/auth.types.js';
+import { emailVerifiedAt, verifiedAuthRepository, verifiedEmailClaims } from './fixtures/verified-email.js';
 
 describe('Username setup', () => {
   let app: INestApplication;
   let cookie: string;
-  const user: PublicUser = {
+  const user: AccountUser = {
     id: '3aab047c-2d7d-4d42-bd4f-f231369c6f98',
     fullName: 'Pending User',
     email: 'pending@example.com',
-    username: null,
+    username: null, emailVerifiedAt,
   };
-  const findUnique = vi.fn<() => Promise<PublicUser | null>>();
-  const update = vi.fn<() => Promise<PublicUser>>();
+  const findUnique = vi.fn<() => Promise<AccountUser | null>>();
+  const update = vi.fn<() => Promise<AccountUser>>();
 
   function databaseError(code: string) {
     return new Prisma.PrismaClientKnownRequestError('Database constraint error', {
@@ -28,6 +30,7 @@ describe('Username setup', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [UsersModule] })
+      .overrideProvider(AuthRepository).useValue(verifiedAuthRepository)
       .overrideProvider(PrismaService).useValue({ user: { findUnique, update } })
       .overrideProvider(ConfigService).useValue(new ConfigService({
         JWT_ACCESS_SECRET: 'username-setup-secret-used-only-in-tests',
@@ -36,7 +39,7 @@ describe('Username setup', () => {
       .compile();
     app = module.createNestApplication({ logger: false });
     await app.init();
-    cookie = `access_token=${await module.get(JwtService).signAsync({ sub: user.id })}`;
+    cookie = `access_token=${await module.get(JwtService).signAsync(verifiedEmailClaims(user.id))}`;
   });
 
   beforeEach(() => {
@@ -50,7 +53,7 @@ describe('Username setup', () => {
   it('reports unfinished setup through /users/me', async () => {
     const response = await request(app.getHttpServer()).get('/users/me')
       .set('Cookie', cookie).expect(200);
-    expect(response.body).toEqual({ ...user, onboardingRequired: true });
+    expect(response.body).toEqual({ id: user.id, email: user.email, fullName: user.fullName, username: null, emailVerified: true, onboardingRequired: true });
   });
 
   it('normalizes and assigns the username only to the authenticated account', async () => {
@@ -59,9 +62,9 @@ describe('Username setup', () => {
     expect(update).toHaveBeenCalledExactlyOnceWith({
       where: { id: user.id, OR: [{ username: null }, { username: 'pending_user' }] },
       data: { username: 'pending_user' },
-      select: { id: true, fullName: true, email: true, username: true },
+      select: { id: true, fullName: true, email: true, username: true, emailVerifiedAt: true },
     });
-    expect(response.body).toEqual({ ...user, username: 'pending_user', onboardingRequired: false });
+    expect(response.body).toEqual({ id: user.id, email: user.email, fullName: user.fullName, username: 'pending_user', emailVerified: true, onboardingRequired: false });
     expect(response.headers['cache-control']).toBe('no-store');
   });
 

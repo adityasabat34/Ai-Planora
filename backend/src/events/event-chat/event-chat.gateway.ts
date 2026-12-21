@@ -7,6 +7,7 @@ import {
 import { isUUID } from 'class-validator';
 import type { Namespace, Socket } from 'socket.io';
 import { readAccessTokenCookie } from '../../auth/auth.cookies.js';
+import { AuthVerificationEvents } from '../../auth/auth-verification.events.js';
 import { AuthTokensService } from '../../auth/auth.tokens.service.js';
 import { NotificationsService, type UnreadChatUpdate } from '../../notifications/notifications.service.js';
 import { UsersService } from '../../users/users.service.js';
@@ -61,6 +62,7 @@ type ServerEvents = {
 type ConnectionData = {
   userId: string;
   expiresAt: number;
+  verificationRevision: number;
   pendingJoins: Map<string, symbol>;
 };
 type ChatSocket = Socket<ClientEvents, ServerEvents, Record<never, never>, ConnectionData>;
@@ -90,6 +92,7 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
   private readonly pendingPresenceUpdates = new Map<string, symbol>();
   private readonly pendingUnreadUpdates = new Map<string, UnreadRefresh>();
   private namespace?: ChatNamespace;
+  private verificationRevision = 0;
 
   constructor(
     private readonly chatRepository: EventChatRepository,
@@ -97,6 +100,7 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
     private readonly users: UsersService,
     private readonly receiptsRepository: EventChatReceiptsRepository,
     private readonly notifications: NotificationsService,
+    private readonly verificationEvents: AuthVerificationEvents,
     config: ConfigService,
   ) {
     const frontendUrl = config.get<string>('FRONTEND_INVITATION_URL');
@@ -110,6 +114,10 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
   //	Sets up authentication before a client can connect and tracks which event rooms are being watched.
   afterInit(namespace: ChatNamespace) {
     this.namespace = namespace;
+    this.verificationEvents.on('invalidated', userId => {
+      this.verificationRevision++;
+      namespace.in(accountRoomName(userId)).disconnectSockets(true);
+    });
 
     //It listens for rooms being created and deleted. When the first socket joins an event room, its event ID goes into watchedEventIds. When the last socket leaves, that ID comes out. This lets the gateway look up presence only for chats someone is currently watching.
     namespace.adapter.on('create-room', (room: string) => {
@@ -120,9 +128,10 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
     });
 
     namespace.use((socket, next) => {
+      const verificationRevision = this.verificationRevision;
       void this.authenticate(socket).then(
         account => {
-          if (socket.conn.readyState !== 'open' || account.expiresAt <= Date.now()) {
+          if (socket.conn.readyState !== 'open' || account.expiresAt <= Date.now() || verificationRevision !== this.verificationRevision) {
             next(new Error('Unauthorized'));
             return;
           }
@@ -132,7 +141,7 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
             }));
             return;
           }
-          socket.data = { ...account, pendingJoins: new Map() };
+          socket.data = { ...account, verificationRevision, pendingJoins: new Map() };
           next();
         },
         () => next(new Error('Unauthorized')),
@@ -145,7 +154,8 @@ export class EventChatGateway implements OnGatewayInit<ChatNamespace>, OnGateway
   handleConnection(socket: ChatSocket) {
     const { userId } = socket.data;
     const releaseReservation = this.pendingConnections.get(userId)?.get(socket.id);
-    if (!releaseReservation || !this.hasUnexpiredAuth(socket)) {
+    // Recheck if verification changed between the middleware callback and connection.
+    if (!releaseReservation || !this.hasUnexpiredAuth(socket) || socket.data.verificationRevision !== this.verificationRevision) {
       releaseReservation?.();
       socket.disconnect();
       return;

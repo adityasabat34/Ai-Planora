@@ -15,7 +15,7 @@ export class UsersRepository {
                 // Check and write together so concurrent requests cannot replace a claimed username.
                 where: { id, OR: [{ username: null }, { username }] },
                 data: { username },
-                select: { id: true, fullName: true, email: true, username: true },
+                select: { id: true, fullName: true, email: true, username: true, emailVerifiedAt: true },
             });
         } catch (error) {
             if (isPrismaError(error, PRISMA_ERROR_CODES.UNIQUE_CONSTRAINT)) throw new UsernameTakenError();
@@ -39,6 +39,7 @@ export class UsersRepository {
                 fullName: true,
                 email: true,
                 username: true,
+                emailVerifiedAt: true,
             },
         });
     }

@@ -11,6 +11,7 @@ export type CreatePasswordUserInput = {
 }
 
 export type CreateSessionInput = {
+    emailVerifiedAt: Date | null;
     userId: string;
     refreshTokenHash: string;
     expiresAt: Date;
@@ -30,8 +31,10 @@ export type PublicUser = {
     username: string | null;
 };
 
+export type AccountUser = PublicUser & { emailVerifiedAt: Date | null };
+
 export type AuthSession = {
-    user: PublicUser;
+    user: AccountUser;
     accessToken: string;
     refreshToken: string;
     refreshExpiresAt: Date;
@@ -41,6 +44,7 @@ export type GoogleIdentity = {
     googleSub: string;
     email: string;
     fullName: string;
+    authoritativeEmail: boolean;
 };
 
 export type CreateGoogleUserInput = GoogleIdentity;

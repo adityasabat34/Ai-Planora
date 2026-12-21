@@ -1,4 +1,4 @@
-import { Body, Controller, Cookies, Header, HttpCode, HttpStatus, Post, Res, ValidationPipe } from "@nestjs/common"
+import { Body, Controller, Cookies, Header, Headers, HttpCode, HttpStatus, Ip, Post, Req, Res, UnsupportedMediaTypeException, UseGuards, ValidationPipe } from "@nestjs/common"
 import { ConfigService } from '@nestjs/config';
 import type { Response } from 'express';
 import { AuthService } from './auth.service.js';
@@ -6,6 +6,11 @@ import { RegisterDto } from './dto/register.dto.js';
 import { LoginDto } from './dto/login.dto.js';
 import { AUTH_COOKIE_NAMES, createAuthCookieClearOptions, createAuthCookieOptions } from './auth.cookies.js';
 import type { AuthSession } from './auth.types.js';
+import type { AuthenticatedRequest } from './auth.types.js';
+import { AccessTokenGuard } from './access-token.guard.js';
+import { EmailVerificationCodeDto } from './dto/email-verification-code.dto.js';
+import { EmailVerificationService } from './email-verification.service.js';
+import { EmailDto } from '../common/dto/email.dto.js';
 import { toUserProfile } from '../users/user-profile.js';
 
 @Controller("auth")
@@ -13,6 +18,7 @@ export class AuthController {
     constructor(
         private readonly authService: AuthService,
         private readonly config: ConfigService,
+        private readonly emailVerification: EmailVerificationService,
     ) { }
 
     @Post("register")
@@ -24,9 +30,38 @@ export class AuthController {
             forbidNonWhitelisted: true,
         }))
         body: RegisterDto,
+        @Ip() ip: string,
         @Res({ passthrough: true }) response: Response,
     ) {
-        const session = await this.authService.register(body);
+        const session = await this.authService.register(body, ip);
+        return this.sendSession(response, session);
+    }
+
+    @Post('email-verifications')
+    @HttpCode(HttpStatus.ACCEPTED)
+    @Header('Cache-Control', 'no-store')
+    startEmailVerification(
+        @Body(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })) body: EmailDto,
+        @Ip() ip: string,
+        @Headers('content-type') contentType: string | undefined,
+    ) {
+        this.requireJson(contentType);
+        return this.emailVerification.start(body.email, ip);
+    }
+
+    @Post('email-verifications/confirm')
+    @UseGuards(AccessTokenGuard)
+    @HttpCode(HttpStatus.OK)
+    @Header('Cache-Control', 'no-store')
+    async verifyEmailCode(
+        @Body(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })) body: EmailVerificationCodeDto,
+        @Req() request: AuthenticatedRequest,
+        @Ip() ip: string,
+        @Headers('content-type') contentType: string | undefined,
+        @Res({ passthrough: true }) response: Response,
+    ) {
+        this.requireJson(contentType);
+        const session = await this.authService.verifyEmailCode(request.user.id, body.code, ip);
         return this.sendSession(response, session);
     }
 
@@ -77,6 +112,12 @@ export class AuthController {
     ) {
         const session = await this.authService.login(body);
         return this.sendSession(response, session);
+    }
+
+    private requireJson(contentType: string | undefined) {
+        if (contentType?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
+            throw new UnsupportedMediaTypeException('Send email verification requests as application/json');
+        }
     }
 
     private sendSession(

@@ -1,5 +1,5 @@
-import type { PublicUser } from '../auth/auth.types.js';
+import type { AccountUser } from '../auth/auth.types.js';
 
-export function toUserProfile(user: PublicUser) {
-    return { ...user, onboardingRequired: user.username === null };
+export function toUserProfile({ id, fullName, email, username, emailVerifiedAt }: AccountUser) {
+    return { id, fullName, email, username, emailVerified: !!emailVerifiedAt, onboardingRequired: username === null };
 }

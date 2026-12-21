@@ -1,4 +1,5 @@
 import type { INestApplication } from '@nestjs/common';
+import { AuthRepository } from '../src/auth/auth.repository.js';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { InMemoryMailTransport, MailTransport } from '@nestjs/mail';
@@ -7,6 +8,7 @@ import request from 'supertest';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { InvitationStatus, Prisma } from '../src/generated/prisma/client.js';
 import { InvitationsModule } from '../src/invitations/invitations.module.js';
+import { verifiedAuthRepository, verifiedEmailClaims } from './fixtures/verified-email.js';
 
 describe('Event invitations', () => {
   const now = new Date('2026-11-25T12:00:00Z');
@@ -34,6 +36,7 @@ describe('Event invitations', () => {
   const createMember = vi.fn();
   const tx = {
     $queryRaw: query, $executeRaw: vi.fn(),
+    user: { findUnique: findUser },
     eventInvitation: { findUnique: findExisting, findUniqueOrThrow, findFirst: findOne, findMany, create: insert, update: updateResponse },
     eventMember: { create: createMember },
     outboxEvent: { upsert: recordOutbox, create: recordResponseOutbox },
@@ -50,6 +53,7 @@ describe('Event invitations', () => {
     vi.setSystemTime(now);
     const module = await Test.createTestingModule({ imports: [InvitationsModule] })
       .overrideProvider(MailTransport).useValue(new InMemoryMailTransport())
+      .overrideProvider(AuthRepository).useValue(verifiedAuthRepository)
       .overrideProvider(PrismaService).useValue({
         $transaction: transaction, user: { findUnique: findUser },
       })
@@ -57,8 +61,8 @@ describe('Event invitations', () => {
       .compile();
     app = module.createNestApplication({ logger: false });
     await app.init();
-    cookie = `access_token=${await module.get(JwtService).signAsync({ sub: organizer.id })}`;
-    recipientCookie = `access_token=${await module.get(JwtService).signAsync({ sub: inviteeId })}`;
+    cookie = `access_token=${await module.get(JwtService).signAsync(verifiedEmailClaims(organizer.id))}`;
+    recipientCookie = `access_token=${await module.get(JwtService).signAsync(verifiedEmailClaims(inviteeId))}`;
   });
 
   beforeEach(() => {
@@ -87,7 +91,8 @@ describe('Event invitations', () => {
       select: selected,
     });
     expect(findExisting).toHaveBeenCalledExactlyOnceWith({
-      where: { eventId_inviteeEmail: { eventId, inviteeEmail: invitation.inviteeEmail } }, select: { ...selected, emailRetryAt: true },
+      where: { eventId_inviteeEmail: { eventId, inviteeEmail: invitation.inviteeEmail } },
+      select: { ...selected, emailRetryAt: true },
     });
     expect(recordOutbox).toHaveBeenCalledExactlyOnceWith({
       where: { id: invitation.id }, update: {}, select: { id: true },
@@ -194,7 +199,7 @@ describe('Event invitations', () => {
       const response = await inbox().expect(200).expect('Cache-Control', 'no-store');
       expect(response.body).toEqual({ items: [], nextCursor: null });
       expect(findMany).toHaveBeenCalledExactlyOnceWith({
-        where: { inviteeUserId: inviteeId, event: { deletedAt: null } },
+        where: { inviteeUserId: inviteeId, inviteeEmail: invitation.inviteeEmail, event: { deletedAt: null } },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 21, cursor: undefined,
         select: { id: true, status: true, createdAt: true, expiresAt: true },
       });
@@ -203,7 +208,7 @@ describe('Event invitations', () => {
     it('shows an unanswered invite as pending just before 6 PM and expired at 6 PM and 6:10 PM', async () => {
       const cutoff = new Date('2026-11-25T18:00:00+05:30');
       vi.setSystemTime(cutoff.getTime() - 60_000);
-      const session = `access_token=${await app.get(JwtService).signAsync({ sub: inviteeId })}`;
+      const session = `access_token=${await app.get(JwtService).signAsync(verifiedEmailClaims(inviteeId))}`;
       findMany.mockResolvedValue([{ ...entry, expiresAt: cutoff }]);
       for (const [offsetMs, expectedStatus] of [[-1, 'PENDING'], [0, 'EXPIRED'], [600_000, 'EXPIRED']] as const) {
         vi.setSystemTime(cutoff.getTime() + offsetMs);
@@ -269,7 +274,7 @@ describe('Event invitations', () => {
       });
       expect(transaction).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
       expect(findExisting).toHaveBeenCalledExactlyOnceWith({
-        where: { id: preview.id, inviteeUserId: inviteeId, event: { deletedAt: null } },
+        where: { id: preview.id, inviteeUserId: inviteeId, inviteeEmail: invitation.inviteeEmail, event: { deletedAt: null } },
         select: {
           id: true, status: true,
           event: { select: {
