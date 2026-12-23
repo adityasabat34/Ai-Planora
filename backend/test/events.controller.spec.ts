@@ -6,6 +6,7 @@ import { JwtService } from '@nestjs/jwt';
 import request from 'supertest';
 import { EventsModule } from '../src/events/events.module.js';
 import { PrismaService } from '../src/database/prisma.service.js';
+import { GeoapifyVenueService } from '../src/events/event-venues/geoapify-venue.service.js';
 import { Prisma } from '../src/generated/prisma/client.js';
 import type { PublicUser } from '../src/auth/auth.types.js';
 import type { CreateEventInput } from '../src/events/events.types.js';
@@ -25,6 +26,8 @@ describe('Events endpoints', () => {
   const create = vi.fn<(args: { data: CreateEventInput }) => Promise<unknown>>();
   const findEvent = vi.fn<(args: Prisma.EventFindUniqueArgs) => Promise<unknown>>();
   const findRevision = vi.fn<(args: Prisma.EventScheduleRevisionFindUniqueArgs) => Promise<unknown>>();
+  const searchVenues = vi.fn();
+  const reverseVenue = vi.fn();
   const database = {
     user: { findUnique }, event: { create, findUnique: findEvent }, eventScheduleRevision: { findUnique: findRevision },
   };
@@ -37,6 +40,7 @@ describe('Events endpoints', () => {
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [EventsModule] })
       .overrideProvider(AuthRepository).useValue(verifiedAuthRepository)
+      .overrideProvider(GeoapifyVenueService).useValue({ search: searchVenues, reverse: reverseVenue })
       .overrideProvider(PrismaService).useValue({
         ...database, $transaction: (work: (tx: typeof database) => Promise<unknown>) => work(database),
       })
@@ -61,6 +65,33 @@ describe('Events endpoints', () => {
   });
 
   afterAll(async () => { await app?.close(); });
+
+  describe('Venue lookup endpoints', () => {
+    const pin = { latitude: 19.13, longitude: 72.83 };
+    const match = { name: 'Sports Centre', address: 'Sports Centre, Mumbai', pin };
+
+    it('calls the search service with the authenticated, trimmed query', async () => {
+      searchVenues.mockResolvedValue([match]);
+      await request(app.getHttpServer()).get('/venues').query({ q: ' Sports Centre ' })
+        .set('Cookie', cookie).expect('Cache-Control', 'no-store').expect(200, [match]);
+      expect(searchVenues).toHaveBeenCalledExactlyOnceWith('Sports Centre');
+    });
+
+    it('passes numeric coordinates to reverse lookup', async () => {
+      reverseVenue.mockResolvedValue(match);
+      await request(app.getHttpServer()).get('/venues/address').query(pin).set('Cookie', cookie).expect(200, match);
+      expect(reverseVenue).toHaveBeenCalledExactlyOnceWith(pin);
+    });
+
+    it('rejects invalid queries and requests without access before calling the provider', async () => {
+      await request(app.getHttpServer()).get('/venues').query({ q: 'Mu' }).set('Cookie', cookie).expect(400);
+      await request(app.getHttpServer()).get('/venues/address').query({ latitude: '91', longitude: '72.83' })
+        .set('Cookie', cookie).expect(400);
+      await request(app.getHttpServer()).get('/venues').query({ q: 'Mumbai' }).expect(401);
+      expect(searchVenues).not.toHaveBeenCalled();
+      expect(reverseVenue).not.toHaveBeenCalled();
+    });
+  });
 
   describe('GET /events/:id', () => {
     it('returns the owned event including its private note', async () => {

@@ -30,6 +30,17 @@ The organizer and current attendees can post and list comments, including attend
 
 Each comment includes `id`, `noticeId`, `body`, `createdAt`, and its author's `id`, `fullName`, and `username` in `author`. An empty thread returns `items: []` and `nextCursor: null`. The same authentication and error statuses apply as for notices.
 
+## Venue lookup API
+
+The authenticated venue lookup routes let an account with a completed username search an address before creating an event and resolve the address near a manually placed pin. Configure `GEOAPIFY_API_KEY` in the backend to enable lookups.
+
+| Route | Result |
+| --- | --- |
+| `GET /venues?q=...` | Accepts 3–200 characters after trimming. Returns up to five results with `name`, `address`, and `pin` containing `latitude` and `longitude`. |
+| `GET /venues/address?latitude=...&longitude=...` | Returns the nearest `name` and `address` and the exact pin supplied in the request. A missing address returns `address: null` so the organizer can enter it manually. |
+
+The shared `GEOAPIFY_LOOKUP_DAILY_LIMIT` defaults to 2,500 address requests over a rolling 24-hour period. Planora reserves one lookup in Redis before contacting Geoapify and permits up to five address requests per second. A reached limit returns `429`. An unavailable provider or Redis connection returns `503`. Geoapify and its required data-source attribution must appear with the address results. [Autocomplete API](https://apidocs.geoapify.com/docs/geocoding/address-autocomplete/) · [Reverse geocoding API](https://apidocs.geoapify.com/docs/geocoding/reverse-geocoding/)
+
 ## Event photos API
 
 An event can have zero to five photos. The organizer can add JPEG, PNG, or WebP photos up to 3 MB each from event creation until its end time. The organizer can remove an existing photo and free its slot. Current attendees, including those awaiting reconfirmation, can view the gallery after the event ends. Moving the event to Trash hides its photos until restoration.

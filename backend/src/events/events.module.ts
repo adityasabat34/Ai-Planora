@@ -28,6 +28,9 @@ import { EventPhotoStorage } from './event-photos/event-photo.storage.js';
 import { EventPhotosController } from './event-photos/event-photos.controller.js';
 import { EventPhotosRepository } from './event-photos/event-photos.repository.js';
 import { EventPhotosService } from './event-photos/event-photos.service.js';
+import { GeoapifyLookupBudgetService } from './event-venues/geoapify-lookup-budget.service.js';
+import { GeoapifyVenueService } from './event-venues/geoapify-venue.service.js';
+import { VenueLookupsController } from './event-venues/venue-lookups.controller.js';
 import { EventsController } from './events.controller.js';
 import { EventsRepository } from './events.repository.js';
 import { EventsService } from './events.service.js';
@@ -38,7 +41,7 @@ import { EventsCleanupService } from './events-cleanup.service.js';
   controllers: [
     EventsController, EventAlertsController, EventChatController, EventChatInboxController,
     EventChatAttachmentController, EventChatViewOnceController, EventNoticesController, EventNoticeCommentsController,
-    EventPhotosController,
+    EventPhotosController, VenueLookupsController,
   ],
   providers: [
     EventsService, EventsRepository, EventsCleanupService, EventAlertsService,
@@ -47,6 +50,7 @@ import { EventsCleanupService } from './events-cleanup.service.js';
     EventNoticesService, EventNoticesRepository,
     EventNoticeCommentsService, EventNoticeCommentsRepository,
     EventPhotosService, EventPhotosRepository, EventPhotoStorage,
+    GeoapifyVenueService, GeoapifyLookupBudgetService,
   ],
 })
 export class EventsModule { }

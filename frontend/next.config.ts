@@ -1,0 +1,23 @@
+import type { NextConfig } from "next";
+
+const backendOrigin = (process.env.PLANORA_API_ORIGIN ?? "http://localhost:3001").replace(/\/$/, "");
+
+const nextConfig: NextConfig = {
+  async rewrites() {
+    return [
+      { source: "/api/:path*", destination: `${backendOrigin}/:path*` },
+      // The backend's refresh and Google proof cookies use /auth paths.
+      { source: "/auth/:path*", destination: `${backendOrigin}/auth/:path*` },
+    ];
+  },
+  turbopack: {
+    rules: {
+      "*.css": {
+        loaders: ["@tailwindcss/turbopack"],
+        as: "*.css",
+      },
+    },
+  },
+};
+
+export default nextConfig;

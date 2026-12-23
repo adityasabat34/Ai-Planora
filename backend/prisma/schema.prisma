@@ -57,6 +57,8 @@ model Event {
   startTime   DateTime  @db.Timestamptz
   endTime     DateTime  @db.Timestamptz
   location    String?
+  locationName String?
+  addressNotes String?
   meetingLink String?
   privateNote String?
   createdAt   DateTime  @default(now()) @db.Timestamptz
@@ -75,11 +77,28 @@ model Event {
   notifications     Notification[]
   notices           EventNotice[]
   photos            EventPhoto[]
+  venue             EventVenue?
   chatMessages      EventChatMessage[]
 
   @@index([ownerId, startTime])
   @@index([ownerId, deletedAt])
   @@index([deletedAt])
+}
+
+/// A confirmed map pin for an event, with its reusable map preview.
+model EventVenue {
+  id               String   @id @default(uuid()) @db.Uuid
+  eventId          String   @unique @db.Uuid
+  latitude         Float
+  longitude        Float
+  /// Set only after the static preview has been saved to private object storage.
+  previewObjectKey String?  @unique
+  /// Claim and retry time for the background snapshot generation.
+  previewRetryAt   DateTime @default(now()) @db.Timestamptz
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([previewObjectKey, previewRetryAt])
 }
 
 /// Metadata for one completed photo upload attached to an event.

@@ -1,0 +1,158 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+  --font-sans: Inter, Geist, ui-sans-serif, system-ui, sans-serif;
+}
+
+:root {
+  --radius: 0.75rem;
+  --background: #f8f9f6;
+  --foreground: #182e2a;
+  --card: #ffffff;
+  --card-foreground: #182e2a;
+  --popover: #ffffff;
+  --popover-foreground: #182e2a;
+  --primary: #27664f;
+  --primary-foreground: #ffffff;
+  --secondary: #e5eee9;
+  --secondary-foreground: #234b3c;
+  --muted: #eef0eb;
+  --muted-foreground: #53665c;
+  --accent: #e1eee6;
+  --accent-foreground: #234b3c;
+  --destructive: #b42332;
+  --border: #dfe5de;
+  --input: #ccd6cd;
+  --ring: #499775;
+  --chart-1: #27664f;
+  --chart-2: #ab653b;
+  --chart-3: #4d7caa;
+  --chart-4: #b99c49;
+  --chart-5: #8464a8;
+  --sidebar: #ffffff;
+  --sidebar-foreground: #182e2a;
+  --sidebar-primary: #27664f;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #e5eee9;
+  --sidebar-accent-foreground: #234b3c;
+  --sidebar-border: #dfe5de;
+  --sidebar-ring: #499775;
+}
+
+.dark {
+  --background: #14211e;
+  --foreground: #edf5ed;
+  --card: #1d2d28;
+  --card-foreground: #edf5ed;
+  --popover: #1d2d28;
+  --popover-foreground: #edf5ed;
+  --primary: #9bd8b8;
+  --primary-foreground: #142b21;
+  --secondary: #2d4439;
+  --secondary-foreground: #edf5ed;
+  --muted: #2a3933;
+  --muted-foreground: #b6c7bc;
+  --accent: #2d4439;
+  --accent-foreground: #edf5ed;
+  --destructive: #f08b92;
+  --border: #3b4c43;
+  --input: #50635a;
+  --ring: #8bcdaa;
+  --chart-1: #9bd8b8;
+  --chart-2: #e3a079;
+  --chart-3: #85b9e5;
+  --chart-4: #d4bd6e;
+  --chart-5: #c3a4eb;
+  --sidebar: #1d2d28;
+  --sidebar-foreground: #edf5ed;
+  --sidebar-primary: #9bd8b8;
+  --sidebar-primary-foreground: #142b21;
+  --sidebar-accent: #2d4439;
+  --sidebar-accent-foreground: #edf5ed;
+  --sidebar-border: #3b4c43;
+  --sidebar-ring: #8bcdaa;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .scroll-reveal[data-scroll-reveal="pending"] {
+    opacity: 0;
+    transform: translateY(22px);
+  }
+
+  .scroll-reveal[data-scroll-reveal="revealed"] {
+    animation-name: scroll-reveal;
+    animation-duration: 650ms;
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+    animation-fill-mode: both;
+  }
+
+  .scroll-reveal:focus-within {
+    opacity: 1;
+    transform: none;
+    animation: none;
+  }
+}
+
+@keyframes scroll-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(22px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

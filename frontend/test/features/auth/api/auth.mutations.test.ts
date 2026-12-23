@@ -1,0 +1,161 @@
+import { MutationObserver, QueryClient } from "@tanstack/react-query";
+import MockAdapter from "axios-mock-adapter";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { currentUserQueryKey } from "@/features/account/api/account.keys";
+import {
+  confirmEmailVerificationMutationOptions,
+  loginMutationOptions,
+  requestEmailVerificationMutationOptions,
+} from "@/features/auth/api/auth.mutations";
+import { apiClient } from "@/lib/api/client";
+
+const profile = {
+  id: "user-2",
+  fullName: "Test User",
+  email: "adi@example.com",
+  username: null,
+  emailVerified: true,
+  onboardingRequired: true,
+};
+const credentials = { email: profile.email, password: "example-password" };
+
+let queryClient: QueryClient;
+let mock: MockAdapter;
+
+beforeEach(() => {
+  queryClient = new QueryClient();
+  mock = new MockAdapter(apiClient);
+});
+
+afterEach(() => {
+  queryClient.clear();
+  mock.restore();
+});
+
+describe("login mutation", () => {
+  it("clears the old account's cached data and seeds the current account query", async () => {
+    queryClient.setQueryData(["events"], [{ id: "other-account-event" }]);
+    queryClient.setQueryData(currentUserQueryKey, { ...profile, id: "user-1" });
+    mock.onPost("/auth/login").reply(200, { ...profile, token: "access-token" });
+
+    const observer = new MutationObserver(queryClient, loginMutationOptions(queryClient));
+
+    await expect(observer.mutate(credentials)).resolves.toEqual(profile);
+    expect(observer.getCurrentResult().isSuccess).toBe(true);
+    expect(queryClient.getQueryData(currentUserQueryKey)).toEqual(profile);
+    expect(queryClient.getQueryData(["events"])).toBeUndefined();
+  });
+
+  it("exposes an authentication failure without retrying or caching a new account", async () => {
+    mock.onPost("/auth/login").reply(401, { message: "Invalid email or password" });
+
+    const observer = new MutationObserver(queryClient, loginMutationOptions(queryClient));
+
+    await expect(observer.mutate(credentials)).rejects.toMatchObject({ status: 401 });
+    expect(observer.getCurrentResult().isError).toBe(true);
+    expect(mock.history.post).toHaveLength(1);
+    expect(queryClient.getQueryData(currentUserQueryKey)).toBeUndefined();
+  });
+
+  it("serializes simultaneous login mutations so the latest successful account owns the cache", async () => {
+    const nextProfile = { ...profile, id: "user-3", email: "other@example.com" };
+    let resolveFirst!: (response: [number, object]) => void;
+    const firstResponse = new Promise<[number, object]>((resolve) => { resolveFirst = resolve; });
+    mock.onPost("/auth/login").replyOnce(() => firstResponse);
+    mock.onPost("/auth/login").replyOnce(200, { ...nextProfile, token: "next-token" });
+
+    const first = new MutationObserver(queryClient, loginMutationOptions(queryClient));
+    const second = new MutationObserver(queryClient, loginMutationOptions(queryClient));
+    const firstLogin = first.mutate(credentials);
+    const secondLogin = second.mutate({ email: nextProfile.email, password: "another-password" });
+
+    await vi.waitFor(() => expect(mock.history.post).toHaveLength(1));
+    expect(second.getCurrentResult().isPaused).toBe(true);
+    resolveFirst([200, { ...profile, token: "first-token" }]);
+
+    await Promise.all([firstLogin, secondLogin]);
+    expect(mock.history.post).toHaveLength(2);
+    expect(queryClient.getQueryData(currentUserQueryKey)).toEqual(nextProfile);
+  });
+});
+
+describe("request email verification mutation", () => {
+  it("returns the expiry time without changing the signed-in account", async () => {
+    const expiresAt = "2030-01-01T12:15:00.000Z";
+    queryClient.setQueryData(currentUserQueryKey, profile);
+    mock.onPost("/auth/email-verifications").reply(202, { expiresAt });
+    const observer = new MutationObserver(queryClient, requestEmailVerificationMutationOptions());
+
+    await expect(observer.mutate({ email: profile.email })).resolves.toEqual({ expiresAt });
+    expect(observer.getCurrentResult().isSuccess).toBe(true);
+    expect(queryClient.getQueryData(currentUserQueryKey)).toEqual(profile);
+  });
+
+  it.each([
+    [429, "Too many email verification requests. Try again later"],
+    [503, "Could not send verification email. Try again in a minute"],
+  ])("exposes a %i response without resending the email", async (status, message) => {
+    mock.onPost("/auth/email-verifications").reply(status, { message });
+    const observer = new MutationObserver(queryClient, requestEmailVerificationMutationOptions());
+
+    await expect(observer.mutate({ email: profile.email })).rejects.toMatchObject({ status, message });
+    expect(observer.getCurrentResult().isError).toBe(true);
+    expect(mock.history.post).toHaveLength(1);
+  });
+});
+
+describe("confirm email verification mutation", () => {
+  const unverifiedProfile = { ...profile, emailVerified: false };
+  const input = { code: "012345" };
+
+  it("updates the current account and removes cached data from the previous session", async () => {
+    queryClient.setQueryData(currentUserQueryKey, unverifiedProfile);
+    queryClient.setQueryData(["invitations"], []);
+    mock.onPost("/auth/email-verifications/confirm").reply(200, { ...profile, token: "new-access-token" });
+    const observer = new MutationObserver(queryClient, confirmEmailVerificationMutationOptions(queryClient));
+
+    await expect(observer.mutate(input)).resolves.toEqual(profile);
+    expect(queryClient.getQueryData(currentUserQueryKey)).toEqual(profile);
+    expect(queryClient.getQueryData(["invitations"])).toBeUndefined();
+  });
+
+  it.each([
+    [401, "Invalid or expired email verification code"],
+    [401, "Invalid or expired access token"],
+    [409, "Email is already verified"],
+    [429, "Too many email verification requests. Try again later"],
+  ])("keeps the current profile and exposes a %i response without retrying", async (status, message) => {
+    queryClient.setQueryData(currentUserQueryKey, unverifiedProfile);
+    mock.onPost("/auth/email-verifications/confirm").reply(status, { message });
+    const observer = new MutationObserver(queryClient, confirmEmailVerificationMutationOptions(queryClient));
+
+    await expect(observer.mutate(input)).rejects.toMatchObject({ status, message });
+    expect(observer.getCurrentResult().isError).toBe(true);
+    expect(mock.history.post).toHaveLength(1);
+    expect(queryClient.getQueryData(currentUserQueryKey)).toEqual(unverifiedProfile);
+  });
+
+  it("serializes session-changing confirmation and login mutations", async () => {
+    const nextProfile = { ...profile, id: "user-3", email: "other@example.com" };
+    let resolveConfirmation!: (response: [number, object]) => void;
+    const confirmationResponse = new Promise<[number, object]>((resolve) => {
+      resolveConfirmation = resolve;
+    });
+    mock.onPost("/auth/email-verifications/confirm").reply(() => confirmationResponse);
+    mock.onPost("/auth/login").reply(200, { ...nextProfile, token: "next-token" });
+    queryClient.setQueryData(currentUserQueryKey, unverifiedProfile);
+
+    const confirmation = new MutationObserver(queryClient, confirmEmailVerificationMutationOptions(queryClient));
+    const login = new MutationObserver(queryClient, loginMutationOptions(queryClient));
+    const pendingConfirmation = confirmation.mutate(input);
+    const pendingLogin = login.mutate({ email: nextProfile.email, password: credentials.password });
+
+    await vi.waitFor(() => expect(mock.history.post).toHaveLength(1));
+    expect(login.getCurrentResult().isPaused).toBe(true);
+    resolveConfirmation([200, { ...profile, token: "verified-token" }]);
+
+    await Promise.all([pendingConfirmation, pendingLogin]);
+    expect(mock.history.post).toHaveLength(2);
+    expect(queryClient.getQueryData(currentUserQueryKey)).toEqual(nextProfile);
+  });
+});

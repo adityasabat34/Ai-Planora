@@ -1,5 +1,5 @@
 # Planora project instructions
 
-Follow [Planora's interview-prep rules](md/INTERVIEW_PREP.md) when working with the user on this project. Check the [roadmap](md/ROADMAP.md) for the current checkpoint and weekly practice topic.
+Check the [backend roadmap](md/ROADMAP.md) for backend work and the [frontend roadmap](md/FRONTEND_ROADMAP.md) for frontend work, including the relevant project checkpoint. Follow the [frontend learning plan](md/FRONTEND_LEARNING.md) when working on the frontend with the user.
 
 Follow the [NestJS REST API rules](md/SKILL.md) when designing, implementing, reviewing, or refactoring backend APIs.
