@@ -5,6 +5,7 @@ import { currentUserQueryKey } from "@/features/account/api/account.keys";
 import {
   confirmEmailVerificationMutationOptions,
   loginMutationOptions,
+  registerMutationOptions,
   requestEmailVerificationMutationOptions,
 } from "@/features/auth/api/auth.mutations";
 import { apiClient } from "@/lib/api/client";
@@ -121,7 +122,6 @@ describe("confirm email verification mutation", () => {
 
   it.each([
     [401, "Invalid or expired email verification code"],
-    [401, "Invalid or expired access token"],
     [409, "Email is already verified"],
     [429, "Too many email verification requests. Try again later"],
   ])("keeps the current profile and exposes a %i response without retrying", async (status, message) => {
@@ -155,6 +155,62 @@ describe("confirm email verification mutation", () => {
     resolveConfirmation([200, { ...profile, token: "verified-token" }]);
 
     await Promise.all([pendingConfirmation, pendingLogin]);
+    expect(mock.history.post).toHaveLength(2);
+    expect(queryClient.getQueryData(currentUserQueryKey)).toEqual(nextProfile);
+  });
+});
+
+describe("register mutation", () => {
+  const input = { ...credentials, fullName: profile.fullName, code: "012345" };
+
+  it("caches the new account and removes the previous account's cached data", async () => {
+    queryClient.setQueryData(currentUserQueryKey, { ...profile, id: "old-user" });
+    queryClient.setQueryData(["events"], [{ id: "old-event" }]);
+    mock.onPost("/auth/register").reply(201, { ...profile, token: "access-token" });
+    const observer = new MutationObserver(queryClient, registerMutationOptions(queryClient));
+
+    await expect(observer.mutate(input)).resolves.toEqual(profile);
+    expect(observer.getCurrentResult().isSuccess).toBe(true);
+    expect(queryClient.getQueryData(currentUserQueryKey)).toEqual(profile);
+    expect(queryClient.getQueryData(["events"])).toBeUndefined();
+  });
+
+  it.each([
+    [401, "Invalid or expired email verification code"],
+    [409, "Email is already in use"],
+    [409, "This email uses Google sign-in. Continue with Google"],
+    [429, "Too many email verification requests. Try again later"],
+  ])("exposes a %i response without retrying or changing the current account", async (status, message) => {
+    const oldProfile = { ...profile, id: "old-user" };
+    queryClient.setQueryData(currentUserQueryKey, oldProfile);
+    mock.onPost("/auth/register").reply(status, { message });
+    const observer = new MutationObserver(queryClient, registerMutationOptions(queryClient));
+
+    await expect(observer.mutate(input)).rejects.toMatchObject({ status, message });
+    expect(observer.getCurrentResult().isError).toBe(true);
+    expect(mock.history.post).toHaveLength(1);
+    expect(queryClient.getQueryData(currentUserQueryKey)).toEqual(oldProfile);
+  });
+
+  it("serializes registration with login so the latest account owns the cache", async () => {
+    const nextProfile = { ...profile, id: "user-3", email: "other@example.com" };
+    let resolveRegistration!: (response: [number, object]) => void;
+    const registrationResponse = new Promise<[number, object]>((resolve) => {
+      resolveRegistration = resolve;
+    });
+    mock.onPost("/auth/register").reply(() => registrationResponse);
+    mock.onPost("/auth/login").reply(200, { ...nextProfile, token: "next-token" });
+
+    const registration = new MutationObserver(queryClient, registerMutationOptions(queryClient));
+    const login = new MutationObserver(queryClient, loginMutationOptions(queryClient));
+    const pendingRegistration = registration.mutate(input);
+    const pendingLogin = login.mutate({ email: nextProfile.email, password: credentials.password });
+
+    await vi.waitFor(() => expect(mock.history.post).toHaveLength(1));
+    expect(login.getCurrentResult().isPaused).toBe(true);
+    resolveRegistration([201, { ...profile, token: "registration-token" }]);
+
+    await Promise.all([pendingRegistration, pendingLogin]);
     expect(mock.history.post).toHaveLength(2);
     expect(queryClient.getQueryData(currentUserQueryKey)).toEqual(nextProfile);
   });

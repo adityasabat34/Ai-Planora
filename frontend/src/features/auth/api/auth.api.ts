@@ -1,6 +1,7 @@
 import { accountProfileSchema, type AccountProfile } from "@/features/account/schemas/account-profile.schema";
 import { apiRequest } from "@/lib/api/client";
 import { loginSchema, type LoginCredentials } from "../schemas/login.schema";
+import { registerSchema, type RegisterInput } from "../schemas/register.schema";
 import {
   confirmEmailVerificationSchema,
   emailVerificationResponseSchema,
@@ -10,6 +11,8 @@ import {
   type EmailVerificationResponse,
 } from "../schemas/email-verification.schema";
 import type { AuthSessionResponse, LoginResponse } from "../types/auth.types";
+
+export { refreshSession } from "@/lib/api/client";
 
 export async function login(credentials: LoginCredentials): Promise<AccountProfile> {
   const payload = loginSchema.parse(credentials);
@@ -42,6 +45,17 @@ export async function confirmEmailVerification(
   const payload = confirmEmailVerificationSchema.parse(input);
 
   const response = await apiRequest<AuthSessionResponse>("/auth/email-verifications/confirm", {
+    method: "POST",
+    data: payload,
+  });
+
+  return accountProfileSchema.parse(response);
+}
+
+export async function register(input: RegisterInput): Promise<AccountProfile> {
+  const payload = registerSchema.parse(input);
+
+  const response = await apiRequest<AuthSessionResponse>("/auth/register", {
     method: "POST",
     data: payload,
   });

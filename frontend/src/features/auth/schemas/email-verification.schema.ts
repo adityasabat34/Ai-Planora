@@ -5,8 +5,10 @@ export const requestEmailVerificationSchema = z.strictObject({
   email: emailSchema,
 });
 
+export const verificationCodeSchema = z.string().regex(/^\d{6}$/, "Enter the six-digit verification code");
+
 export const confirmEmailVerificationSchema = z.strictObject({
-  code: z.string().regex(/^\d{6}$/, "Enter the six-digit verification code"),
+  code: verificationCodeSchema,
 });
 
 export const emailVerificationResponseSchema = z.object({

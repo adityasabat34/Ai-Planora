@@ -19,7 +19,7 @@ export default defineConfig({
     {
       command: "npm run dev -- --hostname 127.0.0.1 --port 3100",
       url: baseURL,
-      env: { PLANORA_API_ORIGIN: testApiOrigin },
+      env: { PLANORA_API_ORIGIN: testApiOrigin, PLANORA_PLAYWRIGHT: "1" },
       timeout: 120_000,
       reuseExistingServer: false,
     },

@@ -1,22 +1,10 @@
 "use client";
 
 import { mutationOptions, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { currentUserQueryKey } from "@/features/account/api/account.keys";
-import type { AccountProfile } from "@/features/account/schemas/account-profile.schema";
-import { confirmEmailVerification, login, requestEmailVerification } from "./auth.api";
+import { cacheSessionProfile } from "@/features/account/api/account.cache";
+import { confirmEmailVerification, login, register, requestEmailVerification } from "./auth.api";
 
 const authSessionScope = { id: "auth-session" };
-
-async function cacheSessionProfile(queryClient: QueryClient, profile: AccountProfile) {
-  // A new session can change account identity or access permissions.
-  await queryClient.cancelQueries();
-  const currentUserQuery = queryClient.getQueryCache().find({
-    queryKey: currentUserQueryKey,
-    exact: true,
-  });
-  queryClient.removeQueries({ predicate: (query) => query !== currentUserQuery });
-  queryClient.setQueryData(currentUserQueryKey, profile);
-}
 
 export function loginMutationOptions(queryClient: QueryClient) {
   return mutationOptions({
@@ -64,4 +52,21 @@ export function confirmEmailVerificationMutationOptions(queryClient: QueryClient
 export function useConfirmEmailVerificationMutation() {
   const queryClient = useQueryClient();
   return useMutation(confirmEmailVerificationMutationOptions(queryClient));
+}
+
+export function registerMutationOptions(queryClient: QueryClient) {
+  return mutationOptions({
+    mutationKey: ["auth", "register"],
+    mutationFn: register,
+    retry: false,
+    networkMode: "always",
+    gcTime: 0,
+    scope: authSessionScope,
+    onSuccess: (profile) => cacheSessionProfile(queryClient, profile),
+  });
+}
+
+export function useRegisterMutation() {
+  const queryClient = useQueryClient();
+  return useMutation(registerMutationOptions(queryClient));
 }

@@ -26,4 +26,4 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-The browser tests start their own frontend server on port 3100 and a test API on port 3101 to verify request forwarding and cookie paths. To use an installed Chrome browser, set `$env:PLAYWRIGHT_CHANNEL = "chrome"` before running the tests. The landing page and initial layouts are available now. The sign-in, registration, and calendar routes will be connected to the backend during their respective implementation phases.
+The browser tests start their own frontend server on port 3100 and a test API on port 3101 to verify request forwarding and cookie paths. Their Next.js output uses `.next-e2e/` so the local development server can run at the same time. To use an installed Chrome browser, set `$env:PLAYWRIGHT_CHANNEL = "chrome"` before running the tests. The landing page and initial layouts are available now. The sign-in, registration, and calendar routes will be connected to the backend during their respective implementation phases.

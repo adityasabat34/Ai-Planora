@@ -1,6 +1,6 @@
 import MockAdapter from "axios-mock-adapter";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { confirmEmailVerification, login, requestEmailVerification } from "@/features/auth/api/auth.api";
+import { confirmEmailVerification, login, register, requestEmailVerification } from "@/features/auth/api/auth.api";
 import { apiClient } from "@/lib/api/client";
 
 const profile = {
@@ -98,5 +98,37 @@ describe("confirmEmailVerification", () => {
   it("rejects an invalid code format without sending a request", async () => {
     await expect(confirmEmailVerification({ code: "12345" })).rejects.toMatchObject({ name: "ZodError" });
     expect(mock.history).toHaveLength(0);
+  });
+});
+
+describe("register", () => {
+  const input = {
+    fullName: "  Test User  ",
+    email: "  ADI@EXAMPLE.COM ",
+    password: "  password  ",
+    code: "012345",
+  };
+
+  it("posts the validated registration fields and returns the public profile", async () => {
+    mock.onPost("/auth/register").reply(201, { ...profile, token: "access-token" });
+
+    await expect(register(input)).resolves.toEqual(profile);
+    expect(mock.history.post[0]).toMatchObject({
+      url: "/auth/register",
+      data: JSON.stringify({ ...input, fullName: "Test User", email: profile.email }),
+      headers: { "Content-Type": "application/json" },
+      withCredentials: true,
+    });
+  });
+
+  it("rejects invalid registration data before making a request", async () => {
+    await expect(register({ ...input, code: "12345" })).rejects.toMatchObject({ name: "ZodError" });
+    expect(mock.history).toHaveLength(0);
+  });
+
+  it("rejects a malformed registration response", async () => {
+    mock.onPost("/auth/register").reply(201, { token: "access-token" });
+
+    await expect(register(input)).rejects.toMatchObject({ name: "ZodError" });
   });
 });

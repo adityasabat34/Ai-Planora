@@ -70,6 +70,10 @@ test("the frontend proxy forwards data and keeps authentication cookie paths", a
   await expect(health).toBeOK();
   expect(await health.text()).toBe("API fixture ready");
 
+  const anonymousAccount = await context.request.get("/api/users/me");
+  expect(anonymousAccount.status()).toBe(401);
+  expect((await context.request.post("/auth/refresh")).status()).toBe(401);
+
   const rejected = await context.request.post("/auth/login", {
     data: { email: "fixture@example.com", password: "incorrect" },
   });
@@ -87,8 +91,21 @@ test("the frontend proxy forwards data and keeps authentication cookie paths", a
     emailVerified: true,
     onboardingRequired: true,
   });
-  await expect(await context.request.post("/auth/refresh")).toBeOK();
+  await context.clearCookies({ name: "access_token" });
+  expect((await context.request.get("/api/users/me")).status()).toBe(401);
+  const refresh = await context.request.post("/auth/refresh");
+  await expect(refresh).toBeOK();
+  expect(await refresh.json()).toEqual({ token: "fixture-renewed-access-token" });
 
   const account = await context.request.get("/api/users/me");
-  expect(await account.json()).toEqual({ hasAccessCookie: true, hasRefreshCookie: false });
+  await expect(account).toBeOK();
+  expect(await account.json()).toEqual({
+    id: "fixture-user",
+    fullName: "Fixture User",
+    email: "fixture@example.com",
+    username: null,
+    emailVerified: true,
+    onboardingRequired: true,
+  });
+  expect(account.headers()["x-fixture-has-refresh-cookie"]).toBe("false");
 });

@@ -1,5 +1,14 @@
 import { createServer } from "node:http";
 
+const profile = {
+  id: "fixture-user",
+  fullName: "Fixture User",
+  email: "fixture@example.com",
+  username: null,
+  emailVerified: true,
+  onboardingRequired: true,
+};
+
 const server = createServer(async (request, response) => {
   const cookies = request.headers.cookie ?? "";
 
@@ -23,23 +32,27 @@ const server = createServer(async (request, response) => {
       "refresh_token=fixture; Path=/auth; HttpOnly; SameSite=Strict",
     ]);
     response.end(JSON.stringify({
-      id: "fixture-user",
-      fullName: "Fixture User",
-      email: "fixture@example.com",
-      username: null,
-      emailVerified: true,
-      onboardingRequired: true,
+      ...profile,
       token: "fixture-access-token",
     }));
   } else if (request.url === "/auth/refresh" && request.method === "POST") {
-    response.statusCode = cookies.includes("refresh_token=fixture") ? 200 : 401;
-    response.end();
+    response.setHeader("Content-Type", "application/json");
+    if (!cookies.includes("refresh_token=fixture")) {
+      response.statusCode = 401;
+      response.end(JSON.stringify({ message: "Invalid or expired refresh token" }));
+      return;
+    }
+    response.setHeader("Set-Cookie", "access_token=fixture; Path=/; HttpOnly; SameSite=Strict");
+    response.end(JSON.stringify({ token: "fixture-renewed-access-token" }));
   } else if (request.url === "/users/me") {
     response.setHeader("Content-Type", "application/json");
-    response.end(JSON.stringify({
-      hasAccessCookie: cookies.includes("access_token=fixture"),
-      hasRefreshCookie: cookies.includes("refresh_token=fixture"),
-    }));
+    response.setHeader("X-Fixture-Has-Refresh-Cookie", String(cookies.includes("refresh_token=fixture")));
+    if (!cookies.includes("access_token=fixture")) {
+      response.statusCode = 401;
+      response.end(JSON.stringify({ message: "Invalid or expired access token" }));
+      return;
+    }
+    response.end(JSON.stringify(profile));
   } else if (request.url === "/") {
     response.end("API fixture ready");
   } else {
