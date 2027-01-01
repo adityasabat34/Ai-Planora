@@ -62,3 +62,7 @@ export async function register(input: RegisterInput): Promise<AccountProfile> {
 
   return accountProfileSchema.parse(response);
 }
+
+export async function logout(): Promise<void> {
+  await apiRequest<void>("/auth/logout", { method: "POST" });
+}

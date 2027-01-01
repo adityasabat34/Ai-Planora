@@ -108,4 +108,10 @@ test("the frontend proxy forwards data and keeps authentication cookie paths", a
     onboardingRequired: true,
   });
   expect(account.headers()["x-fixture-has-refresh-cookie"]).toBe("false");
+
+  const logout = await context.request.post("/auth/logout");
+  expect(logout.status()).toBe(204);
+  expect(await logout.text()).toBe("");
+  expect((await context.request.get("/api/users/me")).status()).toBe(401);
+  expect((await context.request.post("/auth/refresh")).status()).toBe(401);
 });

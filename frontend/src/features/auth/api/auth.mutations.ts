@@ -2,7 +2,7 @@
 
 import { mutationOptions, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { cacheSessionProfile } from "@/features/account/api/account.cache";
-import { confirmEmailVerification, login, register, requestEmailVerification } from "./auth.api";
+import { confirmEmailVerification, login, logout, register, requestEmailVerification } from "./auth.api";
 
 const authSessionScope = { id: "auth-session" };
 
@@ -69,4 +69,21 @@ export function registerMutationOptions(queryClient: QueryClient) {
 export function useRegisterMutation() {
   const queryClient = useQueryClient();
   return useMutation(registerMutationOptions(queryClient));
+}
+
+export function logoutMutationOptions(queryClient: QueryClient) {
+  return mutationOptions({
+    mutationKey: ["auth", "logout"],
+    mutationFn: logout,
+    retry: false,
+    networkMode: "always",
+    gcTime: 0,
+    scope: authSessionScope,
+    onSuccess: () => cacheSessionProfile(queryClient, null),
+  });
+}
+
+export function useLogoutMutation() {
+  const queryClient = useQueryClient();
+  return useMutation(logoutMutationOptions(queryClient));
 }

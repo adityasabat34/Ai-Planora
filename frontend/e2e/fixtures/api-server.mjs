@@ -35,6 +35,13 @@ const server = createServer(async (request, response) => {
       ...profile,
       token: "fixture-access-token",
     }));
+  } else if (request.url === "/auth/logout" && request.method === "POST") {
+    response.statusCode = 204;
+    response.setHeader("Set-Cookie", [
+      "access_token=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict",
+      "refresh_token=; Path=/auth; Max-Age=0; HttpOnly; SameSite=Strict",
+    ]);
+    response.end();
   } else if (request.url === "/auth/refresh" && request.method === "POST") {
     response.setHeader("Content-Type", "application/json");
     if (!cookies.includes("refresh_token=fixture")) {

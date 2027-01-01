@@ -2,9 +2,12 @@ import { MutationObserver, QueryClient } from "@tanstack/react-query";
 import MockAdapter from "axios-mock-adapter";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentUserQueryKey } from "@/features/account/api/account.keys";
+import { currentUserQueryOptions } from "@/features/account/api/account.queries";
+import { refreshSession } from "@/features/auth/api/auth.api";
 import {
   confirmEmailVerificationMutationOptions,
   loginMutationOptions,
+  logoutMutationOptions,
   registerMutationOptions,
   requestEmailVerificationMutationOptions,
 } from "@/features/auth/api/auth.mutations";
@@ -213,5 +216,79 @@ describe("register mutation", () => {
     await Promise.all([pendingRegistration, pendingLogin]);
     expect(mock.history.post).toHaveLength(2);
     expect(queryClient.getQueryData(currentUserQueryKey)).toEqual(nextProfile);
+  });
+});
+
+describe("logout mutation", () => {
+  it("clears the profile and account data after a successful logout", async () => {
+    queryClient.setQueryData(currentUserQueryKey, profile);
+    queryClient.setQueryData(["events"], [{ id: "old-event" }]);
+    mock.onPost("/auth/logout").reply(204);
+    const observer = new MutationObserver(queryClient, logoutMutationOptions(queryClient));
+
+    await expect(observer.mutate()).resolves.toBeUndefined();
+    expect(observer.getCurrentResult().isSuccess).toBe(true);
+    expect(mock.history.post[0]).toMatchObject({ url: "/auth/logout", withCredentials: true });
+    expect(mock.history.post[0].data).toBeUndefined();
+    expect(queryClient.getQueryData(currentUserQueryKey)).toBeNull();
+    expect(queryClient.getQueryData(["events"])).toBeUndefined();
+  });
+
+  it("keeps the session on failure and lets the user retry explicitly", async () => {
+    queryClient.setQueryData(currentUserQueryKey, profile);
+    queryClient.setQueryData(["events"], [{ id: "event-1" }]);
+    mock.onPost("/auth/logout").replyOnce(500, { message: "Internal server error" });
+    mock.onPost("/auth/logout").replyOnce(204);
+    const observer = new MutationObserver(queryClient, logoutMutationOptions(queryClient));
+
+    await expect(observer.mutate()).rejects.toMatchObject({ status: 500, message: "Internal server error" });
+    expect(observer.getCurrentResult().isError).toBe(true);
+    expect(mock.history.post).toHaveLength(1);
+    expect(queryClient.getQueryData(currentUserQueryKey)).toEqual(profile);
+    expect(queryClient.getQueryData(["events"])).toEqual([{ id: "event-1" }]);
+
+    await observer.mutate();
+    expect(queryClient.getQueryData(currentUserQueryKey)).toBeNull();
+    expect(queryClient.getQueryData(["events"])).toBeUndefined();
+  });
+
+  it("cancels an outstanding profile request so it cannot restore the logged-out account", async () => {
+    let resolveProfile!: (response: [number, object]) => void;
+    const pendingProfile = new Promise<[number, object]>((resolve) => { resolveProfile = resolve; });
+    mock.onGet("/api/users/me").reply(() => pendingProfile);
+    mock.onPost("/auth/logout").reply(204);
+    const observer = new MutationObserver(queryClient, logoutMutationOptions(queryClient));
+
+    const pending = queryClient.fetchQuery(currentUserQueryOptions());
+    const cancelled = expect(pending).rejects.toThrow("CancelledError");
+    await vi.waitFor(() => expect(mock.history.get).toHaveLength(1));
+    await observer.mutate();
+    await cancelled;
+    expect(mock.history.get[0].signal?.aborted).toBe(true);
+    resolveProfile([200, profile]);
+    await pendingProfile;
+    expect(queryClient.getQueryData(currentUserQueryKey)).toBeNull();
+  });
+
+  it("orders refresh, logout and a new login so the latest session owns the cache", async () => {
+    let resolveRefresh!: (response: [number, object]) => void;
+    const pendingRefresh = new Promise<[number, object]>((resolve) => { resolveRefresh = resolve; });
+    mock.onPost("/auth/refresh").reply(() => pendingRefresh);
+    mock.onPost("/auth/logout").reply(204);
+    mock.onPost("/auth/login").reply(200, { ...profile, token: "new-session" });
+    const logout = new MutationObserver(queryClient, logoutMutationOptions(queryClient));
+    const login = new MutationObserver(queryClient, loginMutationOptions(queryClient));
+
+    const refreshing = refreshSession();
+    await vi.waitFor(() => expect(mock.history.post).toHaveLength(1));
+    const signingOut = logout.mutate();
+    const signingIn = login.mutate(credentials);
+    await vi.waitFor(() => expect(login.getCurrentResult().isPaused).toBe(true));
+    expect(mock.history.post).toHaveLength(1);
+    resolveRefresh([200, { token: "old-session" }]);
+
+    await Promise.all([refreshing, signingOut, signingIn]);
+    expect(mock.history.post.map(({ url }) => url)).toEqual(["/auth/refresh", "/auth/logout", "/auth/login"]);
+    expect(queryClient.getQueryData(currentUserQueryKey)).toEqual(profile);
   });
 });
