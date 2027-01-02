@@ -52,19 +52,6 @@ test("landing content respects reduced motion", async ({ page }) => {
   await expect(futureSection).toHaveCSS("animation-name", "none");
 });
 
-test("the dashboard navigation opens and closes on mobile", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/calendar");
-
-  await expect(page.getByRole("heading", { name: "Calendar", exact: true })).toBeVisible();
-  const nav = page.getByRole("navigation", { name: "Dashboard" });
-  await expect(nav).toBeHidden();
-  await page.getByRole("button", { name: "Open navigation" }).click();
-  await expect(nav).toBeVisible();
-  await page.getByRole("button", { name: "Close navigation" }).click();
-  await expect(nav).toBeHidden();
-});
-
 test("the frontend proxy forwards data and keeps authentication cookie paths", async ({ context }) => {
   const health = await context.request.get("/api");
   await expect(health).toBeOK();

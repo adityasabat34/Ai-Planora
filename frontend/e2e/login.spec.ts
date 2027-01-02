@@ -1,5 +1,26 @@
 import { expect, test } from "@playwright/test";
 
+test("the desktop auth panels swap sides without resizing", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/login");
+  const photo = page.locator('img[src*="planora-birthday"]');
+  const email = page.getByLabel("Email address");
+  await expect(photo).toHaveCSS("opacity", "0");
+  const left = (await photo.boundingBox())!;
+  const right = { ...left, x: left.x + left.width };
+  expect((await email.boundingBox())!.x).toBeGreaterThan(right.x);
+
+  await page.getByRole("link", { name: "Create an account" }).click();
+  await expect(photo).toHaveCSS("opacity", "1");
+  await expect.poll(() => photo.boundingBox()).toEqual(right);
+  expect((await email.boundingBox())!.x).toBeLessThan(right.x);
+
+  await page.getByRole("link", { name: "Sign in" }).click();
+  await expect(photo).toHaveCSS("opacity", "0");
+  await expect.poll(() => photo.boundingBox()).toEqual(left);
+  expect((await email.boundingBox())!.x).toBeGreaterThan(right.x);
+});
+
 test("validates the login form locally and lets the user correct a rejected password", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   const requests: string[] = [];
@@ -44,30 +65,31 @@ test("validates the login form locally and lets the user correct a rejected pass
 
 test("disables submission during login and navigates a ready account to the calendar", async ({ page }) => {
   const response = Promise.withResolvers<void>();
+  const profileCheck = Promise.withResolvers<void>();
   await page.route("**/auth/login", async (route) => {
     await response.promise;
-    await route.fulfill({
-      json: {
-        id: "user-1",
-        fullName: "Test User",
-        email: "adi@example.com",
-        username: "adi",
-        emailVerified: true,
-        onboardingRequired: false,
-        token: "fixture-access-token",
-      },
-    });
+    await route.continue();
+  });
+  await page.route("**/api/users/me", async (route) => {
+    await profileCheck.promise;
+    await route.continue();
   });
   await page.goto("/login");
-  await page.getByLabel("Email address").fill("adi@example.com");
-  await page.getByLabel("Password", { exact: true }).fill("example-password");
+  await page.getByLabel("Email address").fill("ready@example.com");
+  await page.getByLabel("Password", { exact: true }).fill("fixture-password");
   await page.getByRole("button", { name: "Sign in" }).click();
   try {
     await expect(page.getByRole("button", { name: "Signing in…" })).toBeDisabled();
   } finally {
     response.resolve();
   }
-  await expect(page).toHaveURL(/\/calendar$/);
+  try {
+    await expect(page).toHaveURL(/\/calendar$/);
+    await expect(page.getByText("Checking your account…")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Calendar", exact: true })).toHaveCount(0);
+  } finally {
+    profileCheck.resolve();
+  }
   await expect(page.getByRole("heading", { name: "Calendar", exact: true })).toBeVisible();
 });
 

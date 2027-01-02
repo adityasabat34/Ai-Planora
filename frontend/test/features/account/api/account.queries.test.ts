@@ -54,8 +54,30 @@ describe("current user query", () => {
 
     try {
       expect(observer.getCurrentResult().data).toEqual(profile);
+      expect(observer.getCurrentResult().isFetchedAfterMount).toBe(false);
       await vi.waitFor(() => expect(observer.getCurrentResult().data?.fullName).toBe("Updated User"));
+      expect(observer.getCurrentResult().isFetchedAfterMount).toBe(true);
       expect(queryClient.getQueryData(["events"])).toEqual([{ id: "event-1" }]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("distinguishes a cached sign-out from a session restored on mount", async () => {
+    queryClient.setDefaultOptions({ queries: { staleTime: 60_000 } });
+    queryClient.setQueryData(currentUserQueryKey, null);
+    const ready = { ...profile, username: "ready", onboardingRequired: false };
+    mock.onGet("/api/users/me").reply(200, ready);
+    const observer = new QueryObserver(queryClient, currentUserQueryOptions());
+    const unsubscribe = observer.subscribe(() => {});
+
+    try {
+      expect(observer.getCurrentResult()).toMatchObject({ data: null, isFetchedAfterMount: false });
+      await vi.waitFor(() => expect(observer.getCurrentResult()).toMatchObject({
+        data: ready,
+        isSuccess: true,
+        isFetchedAfterMount: true,
+      }));
     } finally {
       unsubscribe();
     }

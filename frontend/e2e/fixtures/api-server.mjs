@@ -9,6 +9,20 @@ const profile = {
   onboardingRequired: true,
 };
 
+const readyProfile = {
+  ...profile,
+  id: "ready-user",
+  email: "ready@example.com",
+  username: "ready",
+  onboardingRequired: false,
+};
+
+const accounts = [profile, readyProfile];
+
+function readSession(cookies, name) {
+  return accounts.find((user) => cookies.split("; ").includes(`${name}=${user.id}`));
+}
+
 const server = createServer(async (request, response) => {
   const cookies = request.headers.cookie ?? "";
 
@@ -22,17 +36,18 @@ const server = createServer(async (request, response) => {
       credentials = null;
     }
     response.setHeader("Content-Type", "application/json");
-    if (credentials?.email !== "fixture@example.com" || credentials?.password !== "fixture-password") {
+    const account = accounts.find((user) => user.email === credentials?.email);
+    if (!account || credentials?.password !== "fixture-password") {
       response.statusCode = 401;
       response.end(JSON.stringify({ message: "Invalid email or password" }));
       return;
     }
     response.setHeader("Set-Cookie", [
-      "access_token=fixture; Path=/; HttpOnly; SameSite=Strict",
-      "refresh_token=fixture; Path=/auth; HttpOnly; SameSite=Strict",
+      `access_token=${account.id}; Path=/; HttpOnly; SameSite=Strict`,
+      `refresh_token=${account.id}; Path=/auth; HttpOnly; SameSite=Strict`,
     ]);
     response.end(JSON.stringify({
-      ...profile,
+      ...account,
       token: "fixture-access-token",
     }));
   } else if (request.url === "/auth/logout" && request.method === "POST") {
@@ -44,22 +59,24 @@ const server = createServer(async (request, response) => {
     response.end();
   } else if (request.url === "/auth/refresh" && request.method === "POST") {
     response.setHeader("Content-Type", "application/json");
-    if (!cookies.includes("refresh_token=fixture")) {
+    const account = readSession(cookies, "refresh_token");
+    if (!account) {
       response.statusCode = 401;
       response.end(JSON.stringify({ message: "Invalid or expired refresh token" }));
       return;
     }
-    response.setHeader("Set-Cookie", "access_token=fixture; Path=/; HttpOnly; SameSite=Strict");
+    response.setHeader("Set-Cookie", `access_token=${account.id}; Path=/; HttpOnly; SameSite=Strict`);
     response.end(JSON.stringify({ token: "fixture-renewed-access-token" }));
   } else if (request.url === "/users/me") {
     response.setHeader("Content-Type", "application/json");
-    response.setHeader("X-Fixture-Has-Refresh-Cookie", String(cookies.includes("refresh_token=fixture")));
-    if (!cookies.includes("access_token=fixture")) {
+    response.setHeader("X-Fixture-Has-Refresh-Cookie", String(!!readSession(cookies, "refresh_token")));
+    const account = readSession(cookies, "access_token");
+    if (!account) {
       response.statusCode = 401;
       response.end(JSON.stringify({ message: "Invalid or expired access token" }));
       return;
     }
-    response.end(JSON.stringify(profile));
+    response.end(JSON.stringify(account));
   } else if (request.url === "/") {
     response.end("API fixture ready");
   } else {

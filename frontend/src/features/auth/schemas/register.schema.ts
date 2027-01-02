@@ -25,3 +25,6 @@ export const registerSchema = z.strictObject({
 });
 
 export type RegisterInput = z.infer<typeof registerSchema>;
+
+export const registrationDetailsSchema = registerSchema.omit({ code: true });
+export type RegistrationDetails = z.infer<typeof registrationDetailsSchema>;

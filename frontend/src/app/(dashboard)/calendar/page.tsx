@@ -9,7 +9,7 @@ export default function CalendarPage() {
           <CalendarDays aria-hidden="true" />
         </div>
         <h2 className="text-lg font-semibold">Your calendar is coming together</h2>
-        <p className="max-w-sm text-sm text-muted-foreground">Event scheduling will be available after account setup and calendar integration.</p>
+        <p className="max-w-sm text-sm text-muted-foreground">Your account is ready. Soon you’ll be able to create events and see shared plans here.</p>
       </div>
     </section>
   );

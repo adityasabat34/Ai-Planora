@@ -4,6 +4,7 @@ const backendOrigin = (process.env.PLANORA_API_ORIGIN ?? "http://localhost:3001"
 
 const nextConfig: NextConfig = {
   distDir: process.env.PLANORA_PLAYWRIGHT === "1" ? ".next-e2e" : ".next",
+  devIndicators: { position: "bottom-right" },
   async rewrites() {
     return [
       { source: "/api/:path*", destination: `${backendOrigin}/:path*` },
